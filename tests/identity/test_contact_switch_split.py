@@ -88,6 +88,14 @@ def test_rows_without_a_detection_count_as_contact():
     assert find_contact_switches(df, seq, _trust(nn)) == [44, 54]
 
 
+def test_missing_frames_count_as_contact():
+    # Frames 45-54 have no row at all (a gap too long to interpolate was left
+    # as a hole): the evidence switch across the hole is still cut.
+    df, seq, nn = _setup([], lambda f: 0 if f < 50 else 1)
+    df = df[~df.FrameID.between(45, 54)]
+    assert find_contact_switches(df, seq, _trust(nn)) == [44, 54]
+
+
 def test_disabled_or_inactive_trust_never_cuts():
     df, seq, nn = _setup([(45, 55)], lambda f: 0 if f < 50 else 1)
     no_geom = _trust(nn)
@@ -142,6 +150,37 @@ def test_split_piece_without_a_detection_is_dropped_not_kept_as_a_track(tmp_path
     assert out["TrajectoryID"].nunique() == 2
     assert list(out[out.FrameID < 45]["IdentityFinalLabel"].unique()) == ["a"]
     assert list(out[out.FrameID >= 55]["IdentityFinalLabel"].unique()) == ["b"]
+
+
+def test_solver_splits_across_a_gap_left_by_capped_interpolation(tmp_path):
+    from hydra_suite.core.post.processing import interpolate_trajectories
+
+    catalog = IdentityCatalog.from_labels(["a", "b"])
+    path = tmp_path / "ev.npz"
+    cache = IdentityEvidenceCache(path, catalog_labels=catalog.labels, mode="w")
+    df, seq, nn = _setup([], lambda f: 0 if f < 50 else 1, no_detection=range(40, 60))
+    for f, lp in seq:
+        if not 40 <= f < 60:
+            cache.save_frame(f, [IdentityEvidence.from_cnn(f, f, "cnn", lp)])
+    cache.flush()
+    df["X"] = np.where(df.FrameID.between(40, 59), np.nan, 3.0 * df["FrameID"])
+    df["Y"] = np.where(df.FrameID.between(40, 59), np.nan, 0.0)
+    df["Theta"] = 0.0
+    df["State"] = np.where(df.FrameID.between(40, 59), "occluded", "active")
+    df = interpolate_trajectories(df, method="linear", max_gap=6, drop_unfilled=True)
+    assert not df.FrameID.between(40, 59).any()
+    out = offline.run_fragment_solver(
+        df,
+        catalog,
+        {"ENABLE_PELT_SPLITTING": False, "MIN_FRAGMENT_FRAMES": 5},
+        cache=IdentityEvidenceCache(path, mode="r"),
+        evidence_trust=_trust(nn),
+    )
+    assert list(out[out.FrameID < 40]["IdentityFinalLabel"].unique()) == ["a"]
+    assert list(out[out.FrameID >= 60]["IdentityFinalLabel"].unique()) == ["b"]
+    assert set(out[out.FrameID < 40].TrajectoryID).isdisjoint(
+        out[out.FrameID >= 60].TrajectoryID
+    )
 
 
 def test_solver_contact_split_can_be_switched_off(tmp_path):

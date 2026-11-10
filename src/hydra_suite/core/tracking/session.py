@@ -269,7 +269,7 @@ class TrackingSessionCore:
                 directed_heading_posthoc=bool(
                     self.params.get("DIRECTED_ORIENT_POSTHOC_CONSISTENCY", False)
                 ),
-                fill_all_interior=True,
+                drop_unfilled=True,
                 heading_fix=HeadingFixSettings.from_params(
                     self.params, float(self.params.get("RESIZE_FACTOR", 1.0))
                 ),
@@ -304,7 +304,7 @@ class TrackingSessionCore:
             directed_heading_posthoc=bool(
                 self.params.get("DIRECTED_ORIENT_POSTHOC_CONSISTENCY", False)
             ),
-            fill_all_interior=True,
+            drop_unfilled=True,
             enable_profiling=bool(self.params.get("ENABLE_PROFILING", False)),
             progress=self.callbacks.progress,
             should_stop=self.callbacks.should_stop,
