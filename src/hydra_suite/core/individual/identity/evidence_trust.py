@@ -817,7 +817,15 @@ def find_contact_switches(
     has_det = ~np.isnan(det)
     if has_det.any():
         nn_bl[has_det] = trust.det_nn_bl.reindex(det[has_det].astype(np.int64))
-    contact = ~(nn_bl >= s.contact_bl)  # NaN (no detection) counts as contact
+    # Work on every frame of the trajectory's span: a frame with no row (a
+    # gap too long to interpolate, left as a hole) is an occlusion just like
+    # a row without a detection.
+    span = np.arange(frames[0], frames[-1] + 1, dtype=np.int64)
+    if len(span) != n:
+        dense = np.full(len(span), np.nan)
+        dense[frames - frames[0]] = nn_bl
+        frames, nn_bl, n = span, dense, len(span)
+    contact = ~(nn_bl >= s.contact_bl)  # NaN (no detection / no row) = contact
     starts, ends = contact_episodes(contact, s.contact_min_frames, s.contact_fill)
     if not len(starts):
         return []

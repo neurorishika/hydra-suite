@@ -94,6 +94,10 @@ Controls:
 - `INTERPOLATION_METHOD`
 - `INTERPOLATION_MAX_GAP`
 
+Gaps longer than the cap are left as holes in the trajectory, not filled
+with straight lines: the rows inside them are dropped and the trajectory
+keeps its ID on both sides of the gap.
+
 Available modes:
 
 - `none`

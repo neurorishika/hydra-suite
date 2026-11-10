@@ -387,3 +387,31 @@ def test_export_final_media_delegates_to_exporter(tmp_path, monkeypatch):
     assert result == {"exported_videos": 2, "exported_images": 0, "output_dir": "vids"}
     assert captured["kwargs"]["export_videos"] is True
     assert captured["kwargs"]["image_interval"] == 2
+
+
+def test_trail_is_not_drawn_across_frames_without_rows():
+    import numpy as np
+
+    from hydra_suite.core.post.media_export import draw_trail_for_track
+
+    def trail(frames, xs):
+        img = np.zeros((20, 100, 3), np.uint8)
+        draw_trail_for_track(
+            img,
+            7,
+            30,
+            (255, 255, 255),
+            np.array(xs, float),
+            np.full(len(xs), 10.0),
+            {7: np.array(frames)},
+            {7: np.arange(len(xs))},
+            30,
+            2,
+        )
+        return img[10, :, 0] > 0
+
+    # Consecutive frames: a line from x=5 to x=95. A hole between frames 10
+    # and 20: only the short consecutive pieces are drawn, nothing across.
+    assert trail([8, 9, 10, 11], [5.0, 35.0, 65.0, 95.0])[50]
+    hole = trail([9, 10, 20, 21], [5.0, 15.0, 85.0, 95.0])
+    assert hole[10] and hole[90] and not hole[50]

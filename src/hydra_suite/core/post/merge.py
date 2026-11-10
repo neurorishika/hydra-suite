@@ -114,7 +114,7 @@ def merge_trajectories(
     tag_cache_path=None,
     heading_flip_max_burst=5,
     directed_heading_posthoc=False,
-    fill_all_interior: bool = False,
+    drop_unfilled: bool = False,
     enable_profiling=False,
     profile_export_path=None,
     progress=None,
@@ -186,7 +186,7 @@ def merge_trajectories(
                     max_gap=max_gap,
                     heading_flip_max_burst=heading_flip_max_burst,
                     directed_heading_posthoc=directed_heading_posthoc,
-                    fill_all_interior=fill_all_interior,
+                    drop_unfilled=drop_unfilled,
                     heading_fix=HeadingFixSettings.from_params(params, resize_factor),
                 )
             elif isinstance(resolved, pd.DataFrame):

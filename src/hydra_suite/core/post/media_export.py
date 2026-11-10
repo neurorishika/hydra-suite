@@ -731,6 +731,10 @@ def draw_trail_for_track(
         _px2, _py2 = _trail_xs[_seg + 1], _trail_ys[_seg + 1]
         if np.isnan(_px1) or np.isnan(_py1) or np.isnan(_px2) or np.isnan(_py2):
             continue
+        # No line across frames the trajectory has no row for (a gap left
+        # unfilled by interpolation).
+        if int(_trail_fs[_seg + 1]) - int(_trail_fs[_seg]) > 1:
+            continue
         _age = frame_idx - int(_trail_fs[_seg])
         _alpha = 1.0 - (_age / trail_duration_frames)
         cv2.line(

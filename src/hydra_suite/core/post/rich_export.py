@@ -404,7 +404,7 @@ def relink_and_export_rich_csv(
         build (resolve=False, so only UniqueIdentityKey is derived)
         -> relink_trajectories_with_pose_by_arena
         -> densify_trajectory_frames
-        -> interpolate_trajectories(fill_all_interior=True)
+        -> interpolate_trajectories(drop_unfilled=True)
         -> resolve_identity (the solver, exactly once)
         -> assert_one_identity_per_trajectory / collapse_to_majority_identity
         -> write both CSVs
@@ -509,7 +509,7 @@ def relink_and_export_rich_csv(
             max_gap=max_gap,
             heading_flip_max_burst=final_heading_flip_max_burst,
             directed_heading_posthoc=final_directed_heading_posthoc,
-            fill_all_interior=True,
+            drop_unfilled=True,
             heading_fix=HeadingFixSettings.from_params(params, 1.0),
         )
     else:

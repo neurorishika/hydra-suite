@@ -4000,6 +4000,18 @@ def trim_positionless_ends(df: pd.DataFrame) -> pd.DataFrame:
     return df.loc[keep].reset_index(drop=True)
 
 
+def drop_positionless_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop every row without a position (NaN X or Y): interior gaps longer
+    than the interpolation cap as well as leading/trailing rows."""
+    if df is None or df.empty or "X" not in df.columns:
+        return df
+    keep = df["X"].notna() & df["Y"].notna()
+    dropped = int((~keep).sum())
+    if dropped:
+        logger.info("drop_positionless_rows: dropped %d position-less rows", dropped)
+    return df.loc[keep].reset_index(drop=True)
+
+
 def final_interpolation_max_gap(config, params) -> int:
     """Compute the interpolation gap cap for the FINAL densification pass:
     never below the user's configured knob, and always at least large enough
@@ -4022,7 +4034,7 @@ def interpolate_trajectories(
     max_gap: object = 10,
     heading_flip_max_burst: int = 5,
     directed_heading_posthoc: bool = False,
-    fill_all_interior: bool = False,
+    drop_unfilled: bool = False,
     heading_fix: HeadingFixSettings | None = None,
 ) -> object:
     """
@@ -4040,10 +4052,12 @@ def interpolate_trajectories(
             the local burst-based flip correction.  This resolves the minimum
             number of per-frame flips needed to make the entire track
             consistently directed.
-        fill_all_interior: When True, interior gaps longer than *max_gap* are
-            still filled (no cap on interior gap length) and, at the end,
-            leading/trailing position-less rows are dropped via
-            ``trim_positionless_ends`` since they cannot be interpolated.
+        drop_unfilled: When True, rows still without a position after
+            interpolation are dropped (``drop_positionless_rows``): gaps
+            longer than *max_gap* are left as frame gaps in the trajectory
+            instead of being filled with fabricated positions, and
+            leading/trailing position-less rows go too. The trajectory keeps
+            its ID across such a gap.
         heading_fix: Body size (in the trajectories' pixel units), frame rate
             and tuning for the directed heading fix; see
             :class:`HeadingFixSettings`. Without it the fix runs on per-frame
@@ -4158,9 +4172,9 @@ def interpolate_trajectories(
             if col not in traj_data.columns:
                 traj_data[col] = np.nan
 
-        effective_max_gap = 10**9 if fill_all_interior else max_gap
+        effective_max_gap = max_gap
 
-        if fill_all_interior:
+        if drop_unfilled:
             _log_interior_gaps_over_cap(
                 traj_id, traj_data["FrameID"].values, traj_data["X"].values, max_gap
             )
@@ -4201,8 +4215,8 @@ def interpolate_trajectories(
         drop=True
     )
 
-    if fill_all_interior:
-        result_df = trim_positionless_ends(result_df)
+    if drop_unfilled:
+        result_df = drop_positionless_rows(result_df)
 
     logger.info("Interpolation complete")
     return result_df
@@ -4741,9 +4755,8 @@ def _make_interp_func(method, valid_frames, valid_values, n_valid):
 
 def _log_interior_gaps_over_cap(traj_id, frames, values, max_gap):
     """Log each interior NaN gap in *values* longer than *max_gap* frames.
-    Used only when ``fill_all_interior=True`` fills such gaps anyway, so the
-    operator has visibility into how far beyond the historical cap the final
-    pass actually reached for."""
+    Used when ``drop_unfilled=True``: such gaps are not filled and their rows
+    are dropped, so the operator can see where trajectories now have holes."""
     valid_mask = ~np.isnan(values)
     valid_indices = np.where(valid_mask)[0]
     if len(valid_indices) < 2:
@@ -4752,7 +4765,7 @@ def _log_interior_gaps_over_cap(traj_id, frames, values, max_gap):
         gap_size = valid_indices[i + 1] - valid_indices[i] - 1
         if gap_size > max_gap:
             logger.info(
-                "Trajectory %s: filled an interior gap of %d frames (> max_gap %d)",
+                "Trajectory %s: left an interior gap of %d frames unfilled (> max_gap %d)",
                 traj_id,
                 gap_size,
                 max_gap,
