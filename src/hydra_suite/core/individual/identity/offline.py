@@ -23,6 +23,7 @@ Identity post-processing pipeline:
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 from dataclasses import dataclass
@@ -664,6 +665,25 @@ def handoff_limits(params: dict[str, Any]) -> tuple[int, float]:
     return max(0, frames), _value("IDENTITY_HANDOFF_MAX_FRACTION", 0.25)
 
 
+def handoff_max_distance(params: dict[str, Any]) -> float | None:
+    """Largest distance (px) between two same-label fragments' detections on a
+    shared frame for the overlap to still count as a hand-off of ONE animal.
+
+    ``IDENTITY_HANDOFF_MAX_DISTANCE_BODY`` (default 2.0) x ``REFERENCE_BODY_SIZE``.
+    Two detections farther apart on the same frame are two animals, so the
+    fragments conflict however few frames they share. ``None`` (no body size
+    known) disables the check.
+    """
+    try:
+        body = float(params.get("REFERENCE_BODY_SIZE") or 0.0)
+        mult = float(params.get("IDENTITY_HANDOFF_MAX_DISTANCE_BODY", 2.0))
+    except (TypeError, ValueError):
+        return None
+    if body <= 0 or mult <= 0:
+        return None
+    return body * mult
+
+
 def _iterative_assign(
     frags: pd.DataFrame,
     known_labels: list[str],
@@ -671,6 +691,7 @@ def _iterative_assign(
     _debug_counts: dict[str, Any] | None = None,
     detected_frames: list[frozenset] | None = None,
     _whole_schedule_objective: bool = False,
+    detected_positions: list[dict] | None = None,
 ) -> dict[int, str | None]:
     """Mass-first seeding + doubt-ordered refinement with exact-objective
     multi-blocker displacement.
@@ -756,6 +777,11 @@ def _iterative_assign(
     exceeds the hand-off limits (``handoff_limits``); predicted rows are not
     evidence of a second animal. Without it, any frame overlap conflicts.
 
+    ``detected_positions``: per-fragment ``{frame: (x, y)}`` of those detections.
+    When given (and ``handoff_max_distance`` is known), a shared frame whose two
+    detections are farther apart than that distance makes the pair conflict:
+    two detections in different places on one frame are two animals.
+
     Returns ``{frag_index: assigned_label_or_None}`` (None means Unknown).
     """
     length_w = _length_weight(params)
@@ -836,6 +862,7 @@ def _iterative_assign(
     schedule: dict[str, list[int]] = {lbl: [] for lbl in known_labels}
 
     handoff_frames, handoff_fraction = handoff_limits(params)
+    handoff_dist = handoff_max_distance(params)
     conflict_cache: dict[tuple[int, int], bool] = {}
 
     def _overlaps(i: int, j: int) -> bool:
@@ -849,11 +876,20 @@ def _iterative_assign(
             shared = len(a & b)
             shorter = min(len(a), len(b))
             # A fragment with no detection at all gives no hand-off evidence.
-            conflict_cache[key] = (
+            conflict = (
                 shorter == 0
                 or shared > handoff_frames
                 or shared > handoff_fraction * shorter
             )
+            if not conflict and handoff_dist is not None and detected_positions:
+                pa, pb = detected_positions[i], detected_positions[j]
+                for f in a & b:
+                    xa, ya = pa.get(f, (math.nan, math.nan))
+                    xb, yb = pb.get(f, (math.nan, math.nan))
+                    if math.hypot(xa - xb, ya - yb) > handoff_dist:
+                        conflict = True
+                        break
+            conflict_cache[key] = conflict
         return conflict_cache[key]
 
     def _blockers(i: int, label: str) -> list[int]:
@@ -1073,6 +1109,23 @@ def _iterative_assign(
             for c in candidates_of[i]:
                 if _try_displacement(i, c):
                     break
+
+    # --- 4. feasibility sweep ---
+    # Moves are accepted on total-objective gain, so a move can leave another
+    # fragment holding a label its own spatial veto (or a temporal conflict)
+    # now rejects -- a label teleport. Drop such labels, weakest fragment
+    # first, until every committed label is feasible; dropping one can make
+    # its neighbours adjacent, hence the loop.
+    while True:
+        infeasible = [
+            i
+            for i in range(n)
+            if current[i] is not None and _score(i, current[i]) <= 0.0
+        ]
+        if not infeasible:
+            break
+        weakest = min(infeasible, key=lambda i: (seed_mass[i], i))
+        _commit(weakest, None)
 
     return {i: current[i] for i in range(n)}
 
@@ -1407,8 +1460,17 @@ def solve_global_assignment(
     n_trajs = len(summaries)
 
     detected = _detected_frames_by_traj(df, summaries)
+    positions = (
+        _detected_positions_by_traj(df, summaries)
+        if handoff_max_distance(params) is not None
+        else None
+    )
     assigned = _iterative_assign(
-        summaries, known_labels, params, detected_frames=detected
+        summaries,
+        known_labels,
+        params,
+        detected_frames=detected,
+        detected_positions=positions,
     )
 
     # Per-fragment final score for committed labels (recomputed with the final
@@ -1523,6 +1585,29 @@ def _detected_frames_by_traj(
     return [by_traj.get(tid, frozenset()) for tid in summaries["TrajectoryID"]]
 
 
+def _detected_positions_by_traj(
+    df: pd.DataFrame, summaries: pd.DataFrame
+) -> list[dict] | None:
+    """``{frame: (x, y)}`` of each summarised trajectory's detection-backed rows."""
+    if "X" not in df.columns or "Y" not in df.columns:
+        return None
+    real = df[_detected_mask_with_position(df)]
+    by_traj = {
+        tid: dict(
+            zip(
+                g["FrameID"].astype(int).tolist(),
+                zip(g["X"].astype(float).tolist(), g["Y"].astype(float).tolist()),
+            )
+        )
+        for tid, g in real.groupby("TrajectoryID", sort=False)
+    }
+    return [by_traj.get(tid, {}) for tid in summaries["TrajectoryID"]]
+
+
+def _detected_mask_with_position(df: pd.DataFrame) -> pd.Series:
+    return _detection_backed(df) & df["X"].notna() & df["Y"].notna()
+
+
 def _next_trajectory_id(df: pd.DataFrame, floor: int | None) -> int:
     """First free TrajectoryID: above the frame's max and >= ``floor``."""
     local = int(pd.to_numeric(df["TrajectoryID"], errors="coerce").max()) + 1
@@ -1535,9 +1620,11 @@ def _split_off_shared_label_rows(
     """Keep each label on at most one trajectory per frame.
 
     The solver tolerates brief hand-off overlaps between same-label
-    trajectories. On those frames the label stays on one row -- a detection
-    over a prediction, then the higher fragment score, then the longer
-    trajectory -- and each run of the other rows is split off into its own
+    trajectories. Across each overlap window the label passes forward in time
+    from one trajectory to the next exactly ONCE (``_handoff_losers``), at the
+    switch that drops the fewest detection-backed rows -- ties go to the
+    higher fragment score -- so it never flickers between them frame by
+    frame. Each run of the other rows in the window is split off into its own
     ``unknown`` trajectory (``OriginalTrajectoryID`` keeps the parent), so
     every trajectory still carries one identity.
     """
@@ -1557,7 +1644,7 @@ def _split_off_shared_label_rows(
         ascending=[True, True, False, False, False, True],
         kind="stable",
     )
-    losers = ranked[ranked.duplicated(["FrameID", C.FINAL_LABEL], keep="first")]
+    losers = _handoff_losers(labelled, ranked, out)
     if "OriginalTrajectoryID" not in out.columns:
         out["OriginalTrajectoryID"] = out["TrajectoryID"]
     next_id = _next_trajectory_id(out, trajectory_id_floor)
@@ -1594,6 +1681,107 @@ def _split_off_shared_label_rows(
     out.loc[idx, C.FINAL_FRAGMENT_SCORE] = 0.0
     out.loc[idx, C.FINAL_SOURCE] = C.IdentityFinalSource.NONE
     return out
+
+
+def _uf_find(parent: dict, x):
+    """Union-find root of ``x`` (path halving)."""
+    while parent.setdefault(x, x) != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+def _handoff_losers(
+    labelled: pd.DataFrame, ranked: pd.DataFrame, out: pd.DataFrame
+) -> pd.DataFrame:
+    """Rows that lose their label so it passes once per hand-off window.
+
+    ``ranked`` holds the rows on frames where a label sits on several
+    trajectories (with ``_real``/``_score``). Trajectories sharing such frames
+    form a hand-off group; its window runs from the first to the last shared
+    frame. Inside the window the label's owner may only move forward through
+    the group (ordered by where each trajectory's label starts), chosen by a
+    small dynamic programme that loses the fewest detection-backed rows, then
+    the fewest rows, then prefers the higher fragment score. Every other
+    labelled row of the group inside the window is a loser.
+    """
+    losers_idx: list = []
+    first_frame = labelled.groupby("TrajectoryID")["FrameID"].min()
+    for label, dup in ranked.groupby(C.FINAL_LABEL, sort=True):
+        # Union trajectories that share a duplicated frame.
+        parent: dict = {}
+        find = functools.partial(_uf_find, parent)
+        for _f, tids in dup.groupby("FrameID")["TrajectoryID"]:
+            t = list(tids)
+            for other in t[1:]:
+                parent[find(other)] = find(t[0])
+            find(t[0])
+        groups: dict = {}
+        for tid in parent:
+            groups.setdefault(find(tid), []).append(tid)
+        lab_rows = labelled[labelled[C.FINAL_LABEL] == label]
+        for members in groups.values():
+            frames = dup[dup["TrajectoryID"].isin(members)]["FrameID"]
+            w0, w1 = int(frames.min()), int(frames.max())
+            members = sorted(members, key=lambda t: (int(first_frame[t]), t))
+            k_of = {t: k for k, t in enumerate(members)}
+            win = lab_rows[
+                lab_rows["TrajectoryID"].isin(members)
+                & lab_rows["FrameID"].between(w0, w1)
+            ]
+            real = _detection_backed(win).to_numpy()
+            score = pd.to_numeric(win[C.FINAL_FRAGMENT_SCORE], errors="coerce").fillna(
+                0.0
+            )
+            m = len(members)
+            per_frame: dict[int, list] = {}
+            for idx, f, tid, r, sc in zip(
+                win.index, win["FrameID"], win["TrajectoryID"], real, score
+            ):
+                per_frame.setdefault(int(f), []).append((k_of[tid], bool(r), sc, idx))
+            order = sorted(per_frame)
+            inf = (math.inf, math.inf, math.inf)
+            best = [(0.0, 0.0, 0.0)] + [inf] * (m - 1)
+            back: list[list[int]] = []
+            for f in order:
+                cells = per_frame[f]
+                tot_real = sum(r for _k, r, _s, _i in cells)
+                tot_rows = len(cells)
+                own = [(0, 0, 0.0)] * m
+                for k, r, sc, _i in cells:
+                    pr, pn, ps = own[k]
+                    own[k] = (pr + r, pn + 1, max(ps, sc))
+                new, arg = [], []
+                run_best, run_arg = inf, 0
+                for k in range(m):
+                    if best[k] < run_best:
+                        run_best, run_arg = best[k], k
+                    r_k, n_k, s_k = own[k]
+                    cost = (
+                        run_best[0] + (tot_real - r_k),
+                        run_best[1] + (tot_rows - n_k),
+                        run_best[2] - s_k * n_k,
+                    )
+                    new.append(cost)
+                    arg.append(run_arg)
+                best = new
+                back.append(arg)
+            k = min(range(m), key=lambda j: best[j])
+            owner_at: dict[int, int] = {}
+            for step in range(len(order) - 1, -1, -1):
+                owner_at[order[step]] = k
+                k = back[step][k]
+            for f in order:
+                for kk, _r, _s, idx in per_frame[f]:
+                    if kk != owner_at[f]:
+                        losers_idx.append(idx)
+    if not losers_idx:
+        return ranked.iloc[0:0]
+    # Losers keep the columns the caller relies on (``_real`` etc.).
+    extra = out.loc[losers_idx].assign(
+        _real=_detection_backed(out.loc[losers_idx]).astype(int)
+    )
+    return extra
 
 
 def _annotate_smoothed_labels(
