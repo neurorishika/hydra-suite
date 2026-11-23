@@ -967,30 +967,11 @@ def test_iterative_solver_monotone_gate_blocks_marginal_flips():
     assert result.iloc[0]["IdentityFinalLabel"] == "blue"
 
 
-def test_long_gap_does_not_excuse_implausible_distance():
-    """Two same-identity trajectories at very distant positions, separated by a
-    LONG temporal gap, must not both retain the same identity.
-
-    Reported pathology: looking at a single identity label across the run, the
-    points "flicker" between two distant locations.  The animal cannot occupy
-    two arena-spanning positions simultaneously, so one of the two trajectories
-    must be a misassignment; the solver must veto and relabel one of them
-    (relabel to the other known identity if evidence supports it, otherwise
-    Unknown).
-
-    Why the linear ``velocity = dist / gap`` check fails to catch this:
-    over a large gap (e.g. 1000 frames), ``dist = 5000`` gives velocity 5
-    px/frame — well below the 50 px/frame ``MAX_VELOCITY_BREAK`` cap — so the
-    spatial veto never fires even though the implied displacement is
-    physically unreasonable for a freely-moving animal.
-
-    The fix: clamp the gap denominator with ``MAX_BRIDGE_GAP_FRAMES``.  Beyond
-    that window we have no evidence of the animal's path, so we cap the gap
-    when checking whether the same-identity bridge is plausible.
-    """
+def _two_distant_greens(gap_frames):
+    """Anchor 'blue' plus two 'green' fragments 7,071 px apart, ``gap_frames``
+    apart in time."""
     catalog = _make_catalog()
     rows = []
-    # Anchor identity "blue" sits at (0..49, Y=0), frames 0-49.  Strong CNN.
     for f in range(50):
         rows.append(
             {
@@ -1002,9 +983,6 @@ def test_long_gap_does_not_excuse_implausible_distance():
                 "IdentityFinalConfidence": 0.9,
             }
         )
-    # Two short fragments online-labeled "green" at distant positions, separated
-    # by a 1000-frame gap.  Linear velocity = 7071 / 991 ≈ 7.1 px/frame —
-    # below the 50 px/frame cap, so the existing hard veto misses this.
     for f in range(50, 60):
         rows.append(
             {
@@ -1016,7 +994,7 @@ def test_long_gap_does_not_excuse_implausible_distance():
                 "IdentityFinalConfidence": 0.9,
             }
         )
-    for f in range(1050, 1060):
+    for f in range(59 + gap_frames, 69 + gap_frames):
         rows.append(
             {
                 "TrajectoryID": 3,
@@ -1027,7 +1005,6 @@ def test_long_gap_does_not_excuse_implausible_distance():
                 "IdentityFinalConfidence": 0.9,
             }
         )
-
     df = pd.DataFrame(rows)
     params = {
         "FRAGMENT_CNN_WEIGHT": 0.6,
@@ -1048,16 +1025,29 @@ def test_long_gap_does_not_excuse_implausible_distance():
     result = solve_global_assignment(
         df, catalog, params, evidence_by_traj=evidence_by_traj
     )
+    label = {
+        t: result[result["TrajectoryID"] == t]["IdentityFinalLabel"].iloc[0]
+        for t in (2, 3)
+    }
+    return label[2], label[3]
 
-    label_t2 = result[result["TrajectoryID"] == 2]["IdentityFinalLabel"].iloc[0]
-    label_t3 = result[result["TrajectoryID"] == 3]["IdentityFinalLabel"].iloc[0]
-    # Both cannot be "green": they would imply a single animal occupying
-    # (0,0) and (5000,5000) at frames separated by 1000 — an implausible
-    # bridge regardless of how large the gap is.
-    assert not (label_t2 == "green" and label_t3 == "green"), (
-        f"both distant fragments retained 'green' (t2={label_t2!r}, "
-        f"t3={label_t3!r}); long gap should not excuse a 7000px jump"
-    )
+
+def test_long_gap_is_judged_on_the_real_gap():
+    """The same-identity jump rule uses the REAL gap between two fragments.
+
+    It used to divide the distance by ``min(gap, MAX_BRIDGE_GAP_FRAMES)`` so a
+    long gap could not excuse an arena-sized jump. Measured on 38M
+    within-track displacements (66 ant clips) that clamp was wrong both ways:
+    past 30 frames it allowed a flat 30 x speed whatever the gap -- 4,188 px in
+    56 frames passed -- while real ants covered 4,597 px in 300 frames.
+
+    7,071 px in 991 frames (7 px/frame) is an animal walking; 7,071 px in 30
+    frames (236 px/frame) is not.
+    """
+    t2, t3 = _two_distant_greens(991)
+    assert (t2, t3) == ("green", "green")
+    t2, t3 = _two_distant_greens(30)
+    assert not (t2 == "green" and t3 == "green"), (t2, t3)
 
 
 def test_iterative_solver_breaks_label_lockin_via_swap():

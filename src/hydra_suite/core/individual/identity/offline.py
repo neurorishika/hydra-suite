@@ -23,6 +23,7 @@ Identity post-processing pipeline:
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 from dataclasses import dataclass
@@ -548,26 +549,28 @@ def _spatial_score_for_fragment(
     max_velocity: float,
     no_neighbor_score: float = 0.3,
     max_bridge_gap: int = 30,
+    *,
+    veto_speed: float | None = None,
+    veto_slack: float = 0.0,
 ) -> tuple[float, bool]:
     """Velocity-based spatial continuity score against nearest neighboring segment.
 
     Returns (score, has_neighbors).
 
     Scoring:
-    - Effective gap = min(actual gap, ``max_bridge_gap``). Clamping prevents
-      arbitrarily long temporal gaps from excusing arbitrarily large spatial
-      jumps: beyond ``max_bridge_gap`` frames we have no evidence of the
-      animal's path, so the bridge must still be explainable as if the gap
-      were no longer than this window.
-    - Implied velocity = dist / effective_gap (pixels per frame).
-    - Hard veto: if velocity > max_velocity for any neighbor, return (0.0, True)
-      immediately — physically implausible jump, caller should mark ineligible.
-    - Otherwise: score = exp(-2 * (velocity / max_velocity)^2).
-      This is a velocity-space Gaussian where max_velocity is one sigma; scores
-      range from ~1.0 (stationary) through ~0.61 (half max) to ~0.14 (at max).
+    - Hard veto: the jump to the previous / next same-label segment must pass
+      ``_jump_allowed`` on the REAL gap (``veto_speed`` px/frame, default
+      ``max_velocity``, plus ``veto_slack`` px); otherwise return (0.0, True)
+      -- physically implausible, caller should mark ineligible.
+    - Otherwise: score = exp(-2 * min(1, velocity / max_velocity)^2) with
+      velocity = dist / min(gap, ``max_bridge_gap``). A velocity-space
+      Gaussian with max_velocity as one sigma; scores range from ~1.0
+      (stationary) through ~0.61 (half max) to ~0.14 (at or above max).
     - When has_neighbors is False the spatial score cannot be trusted;
       the caller should use evidence-only scoring.
     """
+    if veto_speed is None:
+        veto_speed = max_velocity
     t0 = int(frag["StartFrame"])
     t1 = int(frag["EndFrame"])
     x0, y0 = float(frag["StartX"]), float(frag["StartY"])
@@ -585,12 +588,10 @@ def _spatial_score_for_fragment(
         math.isfinite(v) for v in [x0, y0, prior["end_X"], prior["end_Y"]]
     ):
         gap = max(1, t0 - prior["end_frame"])
-        effective_gap = min(gap, cap)
         dist = math.hypot(x0 - prior["end_X"], y0 - prior["end_Y"])
-        velocity = dist / effective_gap
-        if velocity > max_velocity:
+        if not _jump_allowed(dist, gap, veto_speed, veto_slack):
             return 0.0, True  # physically implausible — hard veto
-        term_scores.append(math.exp(-2.0 * (velocity / max_velocity) ** 2))
+        term_scores.append(_continuity_score(dist / min(gap, cap), max_velocity))
 
     following = min(
         (s for s in segs if s["start_frame"] > t1),
@@ -601,16 +602,56 @@ def _spatial_score_for_fragment(
         math.isfinite(v) for v in [x1, y1, following["start_X"], following["start_Y"]]
     ):
         gap = max(1, following["start_frame"] - t1)
-        effective_gap = min(gap, cap)
         dist = math.hypot(x1 - following["start_X"], y1 - following["start_Y"])
-        velocity = dist / effective_gap
-        if velocity > max_velocity:
+        if not _jump_allowed(dist, gap, veto_speed, veto_slack):
             return 0.0, True  # physically implausible — hard veto
-        term_scores.append(math.exp(-2.0 * (velocity / max_velocity) ** 2))
+        term_scores.append(_continuity_score(dist / min(gap, cap), max_velocity))
 
     if term_scores:
         return float(np.mean(term_scores)), True
     return no_neighbor_score, False
+
+
+def _continuity_score(velocity: float, max_velocity: float) -> float:
+    ratio = min(1.0, velocity / max_velocity) if max_velocity > 0 else 1.0
+    return math.exp(-2.0 * ratio**2)
+
+
+def _jump_allowed(dist: float, gap: int, speed: float, slack: float) -> bool:
+    """Can one animal cover ``dist`` px in ``gap`` frames?
+
+    ``dist <= slack + speed * gap`` on the real gap: ``speed`` (px/frame) is a
+    sustained bound, ``slack`` (px) absorbs centroid jitter and a short burst.
+    """
+    return dist <= slack + speed * max(1, int(gap))
+
+
+def identity_jump_limits(params: dict[str, Any]) -> tuple[float, float]:
+    """``(speed px/frame, slack px)`` of the identity solver's same-animal rule.
+
+    ``IDENTITY_MAX_SPEED`` is the solver's own speed (px/frame; the config sets
+    it in body sizes/s, default 10). It is NOT ``MAX_VELOCITY_BREAK``: that
+    one splits tracks at a single fast step, so it must sit well above the
+    fastest real step, while this bounds sustained displacement across a gap.
+    Params without it (hand-built dicts) fall back to ``MAX_VELOCITY_BREAK``.
+    Slack is ``IDENTITY_VETO_SLACK_BODY`` (default 3) x ``REFERENCE_BODY_SIZE``,
+    0 when no body size is known.
+    """
+
+    def _f(key, default):
+        try:
+            value = params.get(key)
+            return default if value is None else float(value)
+        except (TypeError, ValueError):
+            return default
+
+    speed = _f("IDENTITY_MAX_SPEED", None)
+    if speed is None or speed <= 0:
+        speed = _f("MAX_VELOCITY_BREAK", 50.0)
+    body = _f("REFERENCE_BODY_SIZE", 0.0)
+    mult = _f("IDENTITY_VETO_SLACK_BODY", 3.0)
+    slack = body * mult if body > 0 and mult > 0 else 0.0
+    return speed, slack
 
 
 def _seg_from_row(row: pd.Series) -> dict:
@@ -664,6 +705,25 @@ def handoff_limits(params: dict[str, Any]) -> tuple[int, float]:
     return max(0, frames), _value("IDENTITY_HANDOFF_MAX_FRACTION", 0.25)
 
 
+def handoff_max_distance(params: dict[str, Any]) -> float | None:
+    """Largest distance (px) between two same-label fragments' detections on a
+    shared frame for the overlap to still count as a hand-off of ONE animal.
+
+    ``IDENTITY_HANDOFF_MAX_DISTANCE_BODY`` (default 2.0) x ``REFERENCE_BODY_SIZE``.
+    Two detections farther apart on the same frame are two animals, so the
+    fragments conflict however few frames they share. ``None`` (no body size
+    known) disables the check.
+    """
+    try:
+        body = float(params.get("REFERENCE_BODY_SIZE") or 0.0)
+        mult = float(params.get("IDENTITY_HANDOFF_MAX_DISTANCE_BODY", 2.0))
+    except (TypeError, ValueError):
+        return None
+    if body <= 0 or mult <= 0:
+        return None
+    return body * mult
+
+
 def _iterative_assign(
     frags: pd.DataFrame,
     known_labels: list[str],
@@ -671,6 +731,7 @@ def _iterative_assign(
     _debug_counts: dict[str, Any] | None = None,
     detected_frames: list[frozenset] | None = None,
     _whole_schedule_objective: bool = False,
+    detected_positions: list[dict] | None = None,
 ) -> dict[int, str | None]:
     """Mass-first seeding + doubt-ordered refinement with exact-objective
     multi-blocker displacement.
@@ -756,11 +817,17 @@ def _iterative_assign(
     exceeds the hand-off limits (``handoff_limits``); predicted rows are not
     evidence of a second animal. Without it, any frame overlap conflicts.
 
+    ``detected_positions``: per-fragment ``{frame: (x, y)}`` of those detections.
+    When given (and ``handoff_max_distance`` is known), a shared frame whose two
+    detections are farther apart than that distance makes the pair conflict:
+    two detections in different places on one frame are two animals.
+
     Returns ``{frag_index: assigned_label_or_None}`` (None means Unknown).
     """
     length_w = _length_weight(params)
     max_vel = float(params.get("MAX_VELOCITY_BREAK", 50.0))
     max_bridge_gap = max(1, int(params.get("MAX_BRIDGE_GAP_FRAMES", 30)))
+    jump_speed, jump_slack = identity_jump_limits(params)
     no_neighbor_score = float(params.get("SPATIAL_NO_NEIGHBOR_SCORE", 0.3))
     spatial_veto = float(params.get("FRAGMENT_SPATIAL_VETO_THRESHOLD", 0.05))
     monotone_eps = max(1e-3, float(params.get("ASSIGNMENT_MARGIN_THRESHOLD", 0.10)))
@@ -836,6 +903,7 @@ def _iterative_assign(
     schedule: dict[str, list[int]] = {lbl: [] for lbl in known_labels}
 
     handoff_frames, handoff_fraction = handoff_limits(params)
+    handoff_dist = handoff_max_distance(params)
     conflict_cache: dict[tuple[int, int], bool] = {}
 
     def _overlaps(i: int, j: int) -> bool:
@@ -849,12 +917,55 @@ def _iterative_assign(
             shared = len(a & b)
             shorter = min(len(a), len(b))
             # A fragment with no detection at all gives no hand-off evidence.
-            conflict_cache[key] = (
+            conflict = (
                 shorter == 0
                 or shared > handoff_frames
                 or shared > handoff_fraction * shorter
             )
+            if not conflict and handoff_dist is not None and detected_positions:
+                pa, pb = detected_positions[i], detected_positions[j]
+                for f in a & b:
+                    xa, ya = pa.get(f, (math.nan, math.nan))
+                    xb, yb = pb.get(f, (math.nan, math.nan))
+                    if math.hypot(xa - xb, ya - yb) > handoff_dist:
+                        conflict = True
+                        break
+            if not conflict and detected_positions:
+                conflict = not _interleave_is_one_animal(i, j)
+            conflict_cache[key] = conflict
         return conflict_cache[key]
+
+    sorted_detected: dict[int, np.ndarray] = {}
+
+    def _sorted_frames(i: int) -> np.ndarray:
+        if i not in sorted_detected:
+            sorted_detected[i] = np.fromiter(
+                sorted(detected_positions[i]), dtype=np.int64
+            )
+        return sorted_detected[i]
+
+    def _interleave_is_one_animal(i: int, j: int) -> bool:
+        """Time-overlapping same-label fragments are one animal only if it can
+        get from each one's detections to the other's: every switch between
+        them across the overlap -- including into and out of a hole in the
+        longer one -- must pass ``_jump_allowed``."""
+        lo, hi = max(starts[i], starts[j]), min(ends[i], ends[j])
+        seq = []
+        for k in (i, j):
+            frames = _sorted_frames(k)
+            a = max(0, int(np.searchsorted(frames, lo, side="left")) - 1)
+            b = min(len(frames), int(np.searchsorted(frames, hi, side="right")) + 1)
+            pos = detected_positions[k]
+            seq.extend((int(f), k, pos[int(f)]) for f in frames[a:b])
+        seq.sort(key=lambda e: (e[0], e[1]))
+        for (f0, k0, (x0, y0)), (f1, k1, (x1, y1)) in zip(seq, seq[1:]):
+            if k0 == k1 or f1 == f0:
+                continue  # same fragment, or a shared frame (hand-off check)
+            if not _jump_allowed(
+                math.hypot(x1 - x0, y1 - y0), f1 - f0, jump_speed, jump_slack
+            ):
+                return False
+        return True
 
     def _blockers(i: int, label: str) -> list[int]:
         return [j for j in schedule[label] if j != i and _overlaps(i, j)]
@@ -869,7 +980,14 @@ def _iterative_assign(
             return 0.0
         sched = {label: [segs[j] for j in schedule[label] if j != i]}
         spatial_s, has_nb = _spatial_score_for_fragment(
-            rows[i], label, sched, max_vel, no_neighbor_score, max_bridge_gap
+            rows[i],
+            label,
+            sched,
+            max_vel,
+            no_neighbor_score,
+            max_bridge_gap,
+            veto_speed=jump_speed,
+            veto_slack=jump_slack,
         )
         if has_nb and spatial_s < spatial_veto:
             return 0.0
@@ -994,7 +1112,14 @@ def _iterative_assign(
             return s_norm * l_norm + unknown_doubt_bonus
         sched = {current[i]: [segs[j] for j in schedule[current[i]] if j != i]}
         spatial_s, has_nb = _spatial_score_for_fragment(
-            rows[i], current[i], sched, max_vel, no_neighbor_score, max_bridge_gap
+            rows[i],
+            current[i],
+            sched,
+            max_vel,
+            no_neighbor_score,
+            max_bridge_gap,
+            veto_speed=jump_speed,
+            veto_slack=jump_slack,
         )
         fit = float(spatial_s) if has_nb else no_neighbor_score
         return s_norm * l_norm * (1.0 - fit)
@@ -1073,6 +1198,23 @@ def _iterative_assign(
             for c in candidates_of[i]:
                 if _try_displacement(i, c):
                     break
+
+    # --- 4. feasibility sweep ---
+    # Moves are accepted on total-objective gain, so a move can leave another
+    # fragment holding a label its own spatial veto (or a temporal conflict)
+    # now rejects -- a label teleport. Drop such labels, weakest fragment
+    # first, until every committed label is feasible; dropping one can make
+    # its neighbours adjacent, hence the loop.
+    while True:
+        infeasible = [
+            i
+            for i in range(n)
+            if current[i] is not None and _score(i, current[i]) <= 0.0
+        ]
+        if not infeasible:
+            break
+        weakest = min(infeasible, key=lambda i: (seed_mass[i], i))
+        _commit(weakest, None)
 
     return {i: current[i] for i in range(n)}
 
@@ -1407,8 +1549,13 @@ def solve_global_assignment(
     n_trajs = len(summaries)
 
     detected = _detected_frames_by_traj(df, summaries)
+    positions = _detected_positions_by_traj(df, summaries)
     assigned = _iterative_assign(
-        summaries, known_labels, params, detected_frames=detected
+        summaries,
+        known_labels,
+        params,
+        detected_frames=detected,
+        detected_positions=positions,
     )
 
     # Per-fragment final score for committed labels (recomputed with the final
@@ -1423,6 +1570,7 @@ def solve_global_assignment(
     length_w = _length_weight(params)
     max_vel = float(params.get("MAX_VELOCITY_BREAK", 50.0))
     max_bridge_gap = max(1, int(params.get("MAX_BRIDGE_GAP_FRAMES", 30)))
+    jump_speed, jump_slack = identity_jump_limits(params)
     no_neighbor_score = float(params.get("SPATIAL_NO_NEIGHBOR_SCORE", 0.3))
 
     durations = np.array(
@@ -1464,6 +1612,8 @@ def solve_global_assignment(
             max_vel,
             no_neighbor_score,
             max_bridge_gap,
+            veto_speed=jump_speed,
+            veto_slack=jump_slack,
         )
         evidence = float(support.get(lbl, 0.0))
         raw = evidence * spatial_s if has_neighbors else evidence
@@ -1523,6 +1673,29 @@ def _detected_frames_by_traj(
     return [by_traj.get(tid, frozenset()) for tid in summaries["TrajectoryID"]]
 
 
+def _detected_positions_by_traj(
+    df: pd.DataFrame, summaries: pd.DataFrame
+) -> list[dict] | None:
+    """``{frame: (x, y)}`` of each summarised trajectory's detection-backed rows."""
+    if "X" not in df.columns or "Y" not in df.columns:
+        return None
+    real = df[_detected_mask_with_position(df)]
+    by_traj = {
+        tid: dict(
+            zip(
+                g["FrameID"].astype(int).tolist(),
+                zip(g["X"].astype(float).tolist(), g["Y"].astype(float).tolist()),
+            )
+        )
+        for tid, g in real.groupby("TrajectoryID", sort=False)
+    }
+    return [by_traj.get(tid, {}) for tid in summaries["TrajectoryID"]]
+
+
+def _detected_mask_with_position(df: pd.DataFrame) -> pd.Series:
+    return _detection_backed(df) & df["X"].notna() & df["Y"].notna()
+
+
 def _next_trajectory_id(df: pd.DataFrame, floor: int | None) -> int:
     """First free TrajectoryID: above the frame's max and >= ``floor``."""
     local = int(pd.to_numeric(df["TrajectoryID"], errors="coerce").max()) + 1
@@ -1535,9 +1708,11 @@ def _split_off_shared_label_rows(
     """Keep each label on at most one trajectory per frame.
 
     The solver tolerates brief hand-off overlaps between same-label
-    trajectories. On those frames the label stays on one row -- a detection
-    over a prediction, then the higher fragment score, then the longer
-    trajectory -- and each run of the other rows is split off into its own
+    trajectories. Across each overlap window the label passes forward in time
+    from one trajectory to the next exactly ONCE (``_handoff_losers``), at the
+    switch that drops the fewest detection-backed rows -- ties go to the
+    higher fragment score -- so it never flickers between them frame by
+    frame. Each run of the other rows in the window is split off into its own
     ``unknown`` trajectory (``OriginalTrajectoryID`` keeps the parent), so
     every trajectory still carries one identity.
     """
@@ -1557,7 +1732,7 @@ def _split_off_shared_label_rows(
         ascending=[True, True, False, False, False, True],
         kind="stable",
     )
-    losers = ranked[ranked.duplicated(["FrameID", C.FINAL_LABEL], keep="first")]
+    losers = _handoff_losers(labelled, ranked, out)
     if "OriginalTrajectoryID" not in out.columns:
         out["OriginalTrajectoryID"] = out["TrajectoryID"]
     next_id = _next_trajectory_id(out, trajectory_id_floor)
@@ -1594,6 +1769,107 @@ def _split_off_shared_label_rows(
     out.loc[idx, C.FINAL_FRAGMENT_SCORE] = 0.0
     out.loc[idx, C.FINAL_SOURCE] = C.IdentityFinalSource.NONE
     return out
+
+
+def _uf_find(parent: dict, x):
+    """Union-find root of ``x`` (path halving)."""
+    while parent.setdefault(x, x) != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+def _handoff_losers(
+    labelled: pd.DataFrame, ranked: pd.DataFrame, out: pd.DataFrame
+) -> pd.DataFrame:
+    """Rows that lose their label so it passes once per hand-off window.
+
+    ``ranked`` holds the rows on frames where a label sits on several
+    trajectories (with ``_real``/``_score``). Trajectories sharing such frames
+    form a hand-off group; its window runs from the first to the last shared
+    frame. Inside the window the label's owner may only move forward through
+    the group (ordered by where each trajectory's label starts), chosen by a
+    small dynamic programme that loses the fewest detection-backed rows, then
+    the fewest rows, then prefers the higher fragment score. Every other
+    labelled row of the group inside the window is a loser.
+    """
+    losers_idx: list = []
+    first_frame = labelled.groupby("TrajectoryID")["FrameID"].min()
+    for label, dup in ranked.groupby(C.FINAL_LABEL, sort=True):
+        # Union trajectories that share a duplicated frame.
+        parent: dict = {}
+        find = functools.partial(_uf_find, parent)
+        for _f, tids in dup.groupby("FrameID")["TrajectoryID"]:
+            t = list(tids)
+            for other in t[1:]:
+                parent[find(other)] = find(t[0])
+            find(t[0])
+        groups: dict = {}
+        for tid in parent:
+            groups.setdefault(find(tid), []).append(tid)
+        lab_rows = labelled[labelled[C.FINAL_LABEL] == label]
+        for members in groups.values():
+            frames = dup[dup["TrajectoryID"].isin(members)]["FrameID"]
+            w0, w1 = int(frames.min()), int(frames.max())
+            members = sorted(members, key=lambda t: (int(first_frame[t]), t))
+            k_of = {t: k for k, t in enumerate(members)}
+            win = lab_rows[
+                lab_rows["TrajectoryID"].isin(members)
+                & lab_rows["FrameID"].between(w0, w1)
+            ]
+            real = _detection_backed(win).to_numpy()
+            score = pd.to_numeric(win[C.FINAL_FRAGMENT_SCORE], errors="coerce").fillna(
+                0.0
+            )
+            m = len(members)
+            per_frame: dict[int, list] = {}
+            for idx, f, tid, r, sc in zip(
+                win.index, win["FrameID"], win["TrajectoryID"], real, score
+            ):
+                per_frame.setdefault(int(f), []).append((k_of[tid], bool(r), sc, idx))
+            order = sorted(per_frame)
+            inf = (math.inf, math.inf, math.inf)
+            best = [(0.0, 0.0, 0.0)] + [inf] * (m - 1)
+            back: list[list[int]] = []
+            for f in order:
+                cells = per_frame[f]
+                tot_real = sum(r for _k, r, _s, _i in cells)
+                tot_rows = len(cells)
+                own = [(0, 0, 0.0)] * m
+                for k, r, sc, _i in cells:
+                    pr, pn, ps = own[k]
+                    own[k] = (pr + r, pn + 1, max(ps, sc))
+                new, arg = [], []
+                run_best, run_arg = inf, 0
+                for k in range(m):
+                    if best[k] < run_best:
+                        run_best, run_arg = best[k], k
+                    r_k, n_k, s_k = own[k]
+                    cost = (
+                        run_best[0] + (tot_real - r_k),
+                        run_best[1] + (tot_rows - n_k),
+                        run_best[2] - s_k * n_k,
+                    )
+                    new.append(cost)
+                    arg.append(run_arg)
+                best = new
+                back.append(arg)
+            k = min(range(m), key=lambda j: best[j])
+            owner_at: dict[int, int] = {}
+            for step in range(len(order) - 1, -1, -1):
+                owner_at[order[step]] = k
+                k = back[step][k]
+            for f in order:
+                for kk, _r, _s, idx in per_frame[f]:
+                    if kk != owner_at[f]:
+                        losers_idx.append(idx)
+    if not losers_idx:
+        return ranked.iloc[0:0]
+    # Losers keep the columns the caller relies on (``_real`` etc.).
+    extra = out.loc[losers_idx].assign(
+        _real=_detection_backed(out.loc[losers_idx]).astype(int)
+    )
+    return extra
 
 
 def _annotate_smoothed_labels(

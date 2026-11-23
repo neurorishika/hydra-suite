@@ -751,6 +751,13 @@ def build_engine_params(
         * scaled_body_size
         / max(fps, 1e-6)
     )
+    # The identity solver's own same-animal speed bound (sustained, across a
+    # gap). Not max_velocity_break, which splits tracks at one fast step.
+    identity_max_speed_pixels_per_frame = (
+        float(_cfg_get(cfg, "identity_max_speed", default=10.0))
+        * scaled_body_size
+        / max(fps, 1e-6)
+    )
 
     lost_threshold_frames = _s2f(
         _cfg_get_time(
@@ -1358,6 +1365,10 @@ def build_engine_params(
         ),
         "MIN_TRAJECTORY_LENGTH": min_trajectory_length,
         "MAX_VELOCITY_BREAK": max_velocity_break_pixels_per_frame,
+        "IDENTITY_MAX_SPEED": identity_max_speed_pixels_per_frame,
+        "IDENTITY_VETO_SLACK_BODY": float(
+            _cfg_get(cfg, "identity_veto_slack_body", default=3.0)
+        ),
         "MAX_OCCLUSION_GAP": max_occlusion_gap,
         "ENABLE_TRACKLET_RELINKING": bool(
             _cfg_get(cfg, "enable_tracklet_relinking", default=False)
