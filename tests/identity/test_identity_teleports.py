@@ -18,6 +18,7 @@ import math
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from hydra_suite.core.individual.identity import columns as C
 from hydra_suite.core.individual.identity.offline import (
@@ -172,6 +173,9 @@ def _violations(frags, out, params, detected):
         if lbl is None:
             continue
         others = [j for j in sched[lbl] if j != i]
+        from hydra_suite.core.individual.identity.offline import identity_jump_limits
+
+        speed, slack = identity_jump_limits(params)
         s, has = _spatial_score_for_fragment(
             rows[i],
             lbl,
@@ -179,6 +183,8 @@ def _violations(frags, out, params, detected):
             float(params["MAX_VELOCITY_BREAK"]),
             0.3,
             int(params["MAX_BRIDGE_GAP_FRAMES"]),
+            veto_speed=speed,
+            veto_slack=slack,
         )
         if has and s < params["FRAGMENT_SPATIAL_VETO_THRESHOLD"]:
             bad.append(i)
@@ -206,3 +212,82 @@ def test_no_fragment_keeps_a_label_its_own_veto_rejects():
         out = _iterative_assign(frags, LABELS, PARAMS, detected_frames=detected)
         total += len(_violations(frags, out, PARAMS, detected))
     assert total == 0, f"{total} fragments hold a vetoed label"
+
+
+# --- 4. the same-animal jump rule: real gap, own speed, slack -----------------
+#
+# Measured on 38M within-track displacements (66 Libby clips, body 47 px,
+# 10 fps): the farthest a tracked ant moved was 142 px in 1 frame, 1,545 px in
+# 30, 3,010 px in 90 and 4,597 px in 300. The old rule divided by
+# min(gap, MAX_BRIDGE_GAP_FRAMES), so past 30 frames it allowed a flat
+# 30 x MAX_VELOCITY_BREAK (4,237 px here, the arena diagonal) whatever the
+# gap: 4,188 px in 56 frames passed, 4,400 px in 300 frames was vetoed.
+
+LIBBY = dict(
+    PARAMS,
+    MAX_VELOCITY_BREAK=141.24,  # the track-break threshold (30 body/s)
+    IDENTITY_MAX_SPEED=47.08,  # 10 body/s
+    REFERENCE_BODY_SIZE=47.08,
+)
+
+
+def _pair(gap, dist):
+    return pd.DataFrame(
+        [
+            _frag(0, 0, 100, (0, 0), (0, 0)),
+            _frag(1, 100 + gap, 200 + gap, (dist, 0), (dist, 0)),
+        ]
+    )
+
+
+def test_identity_speed_is_its_own_setting_not_the_track_break():
+    out = _iterative_assign(_pair(56, 4188), LABELS, LIBBY)
+    assert sorted(v for v in out.values() if v == "a") == ["a"]
+
+
+def test_long_gap_is_judged_on_the_real_gap():
+    # 4,400 px in 300 frames is inside what real ants did.
+    out = _iterative_assign(_pair(300, 4400), LABELS, LIBBY)
+    assert out == {0: "a", 1: "a"}
+
+
+def test_jump_limits_are_body_size_relative_and_configurable():
+    from hydra_suite.core.individual.identity.offline import identity_jump_limits
+
+    assert identity_jump_limits(LIBBY) == pytest.approx((47.08, 3 * 47.08))
+    custom = dict(LIBBY, IDENTITY_VETO_SLACK_BODY=1.0)
+    assert identity_jump_limits(custom) == pytest.approx((47.08, 47.08))
+    # Hand-built params without the identity speed fall back to the break.
+    assert identity_jump_limits({"MAX_VELOCITY_BREAK": 50.0}) == (50.0, 0.0)
+
+
+# --- 5. a fragment inside another's detection hole must be reachable ---------
+
+
+def _nested(xy_inner):
+    frags = pd.DataFrame(
+        [_frag(0, 0, 900, (0, 0), (0, 0)), _frag(1, 130, 140, xy_inner, xy_inner)]
+    )
+    outer = list(range(0, 101)) + list(range(800, 901))
+    detected = [frozenset(outer), frozenset(range(130, 141))]
+    positions = [_positions(outer, (0, 0)), _positions(range(130, 141), xy_inner)]
+    return frags, detected, positions
+
+
+def test_fragment_inside_a_hole_far_away_is_another_animal():
+    # No shared detected frame, so the count- and co-location checks never
+    # fire; the outer track's last detection (frame 100) and the inner one's
+    # first (frame 130) are 3,500 px apart: two animals.
+    frags, detected, positions = _nested((3500, 0))
+    out = _iterative_assign(
+        frags, LABELS, PARAMS, detected_frames=detected, detected_positions=positions
+    )
+    assert sorted(v for v in out.values() if v == "a") == ["a"]
+
+
+def test_fragment_inside_a_hole_nearby_is_the_same_animal():
+    frags, detected, positions = _nested((30, 0))
+    out = _iterative_assign(
+        frags, LABELS, PARAMS, detected_frames=detected, detected_positions=positions
+    )
+    assert out == {0: "a", 1: "a"}

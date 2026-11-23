@@ -549,26 +549,28 @@ def _spatial_score_for_fragment(
     max_velocity: float,
     no_neighbor_score: float = 0.3,
     max_bridge_gap: int = 30,
+    *,
+    veto_speed: float | None = None,
+    veto_slack: float = 0.0,
 ) -> tuple[float, bool]:
     """Velocity-based spatial continuity score against nearest neighboring segment.
 
     Returns (score, has_neighbors).
 
     Scoring:
-    - Effective gap = min(actual gap, ``max_bridge_gap``). Clamping prevents
-      arbitrarily long temporal gaps from excusing arbitrarily large spatial
-      jumps: beyond ``max_bridge_gap`` frames we have no evidence of the
-      animal's path, so the bridge must still be explainable as if the gap
-      were no longer than this window.
-    - Implied velocity = dist / effective_gap (pixels per frame).
-    - Hard veto: if velocity > max_velocity for any neighbor, return (0.0, True)
-      immediately — physically implausible jump, caller should mark ineligible.
-    - Otherwise: score = exp(-2 * (velocity / max_velocity)^2).
-      This is a velocity-space Gaussian where max_velocity is one sigma; scores
-      range from ~1.0 (stationary) through ~0.61 (half max) to ~0.14 (at max).
+    - Hard veto: the jump to the previous / next same-label segment must pass
+      ``_jump_allowed`` on the REAL gap (``veto_speed`` px/frame, default
+      ``max_velocity``, plus ``veto_slack`` px); otherwise return (0.0, True)
+      -- physically implausible, caller should mark ineligible.
+    - Otherwise: score = exp(-2 * min(1, velocity / max_velocity)^2) with
+      velocity = dist / min(gap, ``max_bridge_gap``). A velocity-space
+      Gaussian with max_velocity as one sigma; scores range from ~1.0
+      (stationary) through ~0.61 (half max) to ~0.14 (at or above max).
     - When has_neighbors is False the spatial score cannot be trusted;
       the caller should use evidence-only scoring.
     """
+    if veto_speed is None:
+        veto_speed = max_velocity
     t0 = int(frag["StartFrame"])
     t1 = int(frag["EndFrame"])
     x0, y0 = float(frag["StartX"]), float(frag["StartY"])
@@ -586,12 +588,10 @@ def _spatial_score_for_fragment(
         math.isfinite(v) for v in [x0, y0, prior["end_X"], prior["end_Y"]]
     ):
         gap = max(1, t0 - prior["end_frame"])
-        effective_gap = min(gap, cap)
         dist = math.hypot(x0 - prior["end_X"], y0 - prior["end_Y"])
-        velocity = dist / effective_gap
-        if velocity > max_velocity:
+        if not _jump_allowed(dist, gap, veto_speed, veto_slack):
             return 0.0, True  # physically implausible — hard veto
-        term_scores.append(math.exp(-2.0 * (velocity / max_velocity) ** 2))
+        term_scores.append(_continuity_score(dist / min(gap, cap), max_velocity))
 
     following = min(
         (s for s in segs if s["start_frame"] > t1),
@@ -602,16 +602,56 @@ def _spatial_score_for_fragment(
         math.isfinite(v) for v in [x1, y1, following["start_X"], following["start_Y"]]
     ):
         gap = max(1, following["start_frame"] - t1)
-        effective_gap = min(gap, cap)
         dist = math.hypot(x1 - following["start_X"], y1 - following["start_Y"])
-        velocity = dist / effective_gap
-        if velocity > max_velocity:
+        if not _jump_allowed(dist, gap, veto_speed, veto_slack):
             return 0.0, True  # physically implausible — hard veto
-        term_scores.append(math.exp(-2.0 * (velocity / max_velocity) ** 2))
+        term_scores.append(_continuity_score(dist / min(gap, cap), max_velocity))
 
     if term_scores:
         return float(np.mean(term_scores)), True
     return no_neighbor_score, False
+
+
+def _continuity_score(velocity: float, max_velocity: float) -> float:
+    ratio = min(1.0, velocity / max_velocity) if max_velocity > 0 else 1.0
+    return math.exp(-2.0 * ratio**2)
+
+
+def _jump_allowed(dist: float, gap: int, speed: float, slack: float) -> bool:
+    """Can one animal cover ``dist`` px in ``gap`` frames?
+
+    ``dist <= slack + speed * gap`` on the real gap: ``speed`` (px/frame) is a
+    sustained bound, ``slack`` (px) absorbs centroid jitter and a short burst.
+    """
+    return dist <= slack + speed * max(1, int(gap))
+
+
+def identity_jump_limits(params: dict[str, Any]) -> tuple[float, float]:
+    """``(speed px/frame, slack px)`` of the identity solver's same-animal rule.
+
+    ``IDENTITY_MAX_SPEED`` is the solver's own speed (px/frame; the config sets
+    it in body sizes/s, default 10). It is NOT ``MAX_VELOCITY_BREAK``: that
+    one splits tracks at a single fast step, so it must sit well above the
+    fastest real step, while this bounds sustained displacement across a gap.
+    Params without it (hand-built dicts) fall back to ``MAX_VELOCITY_BREAK``.
+    Slack is ``IDENTITY_VETO_SLACK_BODY`` (default 3) x ``REFERENCE_BODY_SIZE``,
+    0 when no body size is known.
+    """
+
+    def _f(key, default):
+        try:
+            value = params.get(key)
+            return default if value is None else float(value)
+        except (TypeError, ValueError):
+            return default
+
+    speed = _f("IDENTITY_MAX_SPEED", None)
+    if speed is None or speed <= 0:
+        speed = _f("MAX_VELOCITY_BREAK", 50.0)
+    body = _f("REFERENCE_BODY_SIZE", 0.0)
+    mult = _f("IDENTITY_VETO_SLACK_BODY", 3.0)
+    slack = body * mult if body > 0 and mult > 0 else 0.0
+    return speed, slack
 
 
 def _seg_from_row(row: pd.Series) -> dict:
@@ -787,6 +827,7 @@ def _iterative_assign(
     length_w = _length_weight(params)
     max_vel = float(params.get("MAX_VELOCITY_BREAK", 50.0))
     max_bridge_gap = max(1, int(params.get("MAX_BRIDGE_GAP_FRAMES", 30)))
+    jump_speed, jump_slack = identity_jump_limits(params)
     no_neighbor_score = float(params.get("SPATIAL_NO_NEIGHBOR_SCORE", 0.3))
     spatial_veto = float(params.get("FRAGMENT_SPATIAL_VETO_THRESHOLD", 0.05))
     monotone_eps = max(1e-3, float(params.get("ASSIGNMENT_MARGIN_THRESHOLD", 0.10)))
@@ -889,8 +930,42 @@ def _iterative_assign(
                     if math.hypot(xa - xb, ya - yb) > handoff_dist:
                         conflict = True
                         break
+            if not conflict and detected_positions:
+                conflict = not _interleave_is_one_animal(i, j)
             conflict_cache[key] = conflict
         return conflict_cache[key]
+
+    sorted_detected: dict[int, np.ndarray] = {}
+
+    def _sorted_frames(i: int) -> np.ndarray:
+        if i not in sorted_detected:
+            sorted_detected[i] = np.fromiter(
+                sorted(detected_positions[i]), dtype=np.int64
+            )
+        return sorted_detected[i]
+
+    def _interleave_is_one_animal(i: int, j: int) -> bool:
+        """Time-overlapping same-label fragments are one animal only if it can
+        get from each one's detections to the other's: every switch between
+        them across the overlap -- including into and out of a hole in the
+        longer one -- must pass ``_jump_allowed``."""
+        lo, hi = max(starts[i], starts[j]), min(ends[i], ends[j])
+        seq = []
+        for k in (i, j):
+            frames = _sorted_frames(k)
+            a = max(0, int(np.searchsorted(frames, lo, side="left")) - 1)
+            b = min(len(frames), int(np.searchsorted(frames, hi, side="right")) + 1)
+            pos = detected_positions[k]
+            seq.extend((int(f), k, pos[int(f)]) for f in frames[a:b])
+        seq.sort(key=lambda e: (e[0], e[1]))
+        for (f0, k0, (x0, y0)), (f1, k1, (x1, y1)) in zip(seq, seq[1:]):
+            if k0 == k1 or f1 == f0:
+                continue  # same fragment, or a shared frame (hand-off check)
+            if not _jump_allowed(
+                math.hypot(x1 - x0, y1 - y0), f1 - f0, jump_speed, jump_slack
+            ):
+                return False
+        return True
 
     def _blockers(i: int, label: str) -> list[int]:
         return [j for j in schedule[label] if j != i and _overlaps(i, j)]
@@ -905,7 +980,14 @@ def _iterative_assign(
             return 0.0
         sched = {label: [segs[j] for j in schedule[label] if j != i]}
         spatial_s, has_nb = _spatial_score_for_fragment(
-            rows[i], label, sched, max_vel, no_neighbor_score, max_bridge_gap
+            rows[i],
+            label,
+            sched,
+            max_vel,
+            no_neighbor_score,
+            max_bridge_gap,
+            veto_speed=jump_speed,
+            veto_slack=jump_slack,
         )
         if has_nb and spatial_s < spatial_veto:
             return 0.0
@@ -1030,7 +1112,14 @@ def _iterative_assign(
             return s_norm * l_norm + unknown_doubt_bonus
         sched = {current[i]: [segs[j] for j in schedule[current[i]] if j != i]}
         spatial_s, has_nb = _spatial_score_for_fragment(
-            rows[i], current[i], sched, max_vel, no_neighbor_score, max_bridge_gap
+            rows[i],
+            current[i],
+            sched,
+            max_vel,
+            no_neighbor_score,
+            max_bridge_gap,
+            veto_speed=jump_speed,
+            veto_slack=jump_slack,
         )
         fit = float(spatial_s) if has_nb else no_neighbor_score
         return s_norm * l_norm * (1.0 - fit)
@@ -1460,11 +1549,7 @@ def solve_global_assignment(
     n_trajs = len(summaries)
 
     detected = _detected_frames_by_traj(df, summaries)
-    positions = (
-        _detected_positions_by_traj(df, summaries)
-        if handoff_max_distance(params) is not None
-        else None
-    )
+    positions = _detected_positions_by_traj(df, summaries)
     assigned = _iterative_assign(
         summaries,
         known_labels,
@@ -1485,6 +1570,7 @@ def solve_global_assignment(
     length_w = _length_weight(params)
     max_vel = float(params.get("MAX_VELOCITY_BREAK", 50.0))
     max_bridge_gap = max(1, int(params.get("MAX_BRIDGE_GAP_FRAMES", 30)))
+    jump_speed, jump_slack = identity_jump_limits(params)
     no_neighbor_score = float(params.get("SPATIAL_NO_NEIGHBOR_SCORE", 0.3))
 
     durations = np.array(
@@ -1526,6 +1612,8 @@ def solve_global_assignment(
             max_vel,
             no_neighbor_score,
             max_bridge_gap,
+            veto_speed=jump_speed,
+            veto_slack=jump_slack,
         )
         evidence = float(support.get(lbl, 0.0))
         raw = evidence * spatial_s if has_neighbors else evidence
