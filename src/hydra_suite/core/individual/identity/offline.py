@@ -384,10 +384,14 @@ def detect_trusted_label_switches(
     only where its distinct trusted views switch from confidently one label
     to confidently another, by an evidence log-odds margin
     (``IDENTITY_TRUST_SPLIT_*``, see ``evidence_trust.find_label_switches``).
+    Each cut is then moved into the contact between the two labels' confident
+    views, when there is one (``evidence_trust.snap_cuts_to_contacts``): the
+    evidence can change before the animals actually touch and swap.
     """
     from hydra_suite.core.individual.identity.evidence_trust import (
         find_label_switches,
         fragment_views,
+        snap_cuts_to_contacts,
     )
 
     result: dict[Any, list[int]] = {}
@@ -399,6 +403,7 @@ def detect_trusted_label_switches(
             continue
         views = fragment_views(grp, seq, evidence_trust)
         cuts = find_label_switches(views, evidence_trust.settings)
+        cuts = snap_cuts_to_contacts(grp, views, cuts, evidence_trust)
         if cuts:
             result[traj_id] = cuts
     return result

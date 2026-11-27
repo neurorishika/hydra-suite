@@ -775,6 +775,97 @@ def _contact_switch(
     return gain >= settings.split_min_log_odds
 
 
+def _contact_runs(
+    rows: pd.DataFrame, trust: EvidenceTrust
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """``(frames, contact, starts, ends)`` over every frame of a trajectory's
+    span: ``contact[i]`` for ``frames[i]``, and the ``[start, end)`` index
+    ranges of its contact episodes (see :func:`contact_episodes`). A row is in
+    contact when its detection's nearest neighbour is closer than
+    ``contact_bl`` body lengths or it has no detection; a frame with no row (a
+    gap too long to interpolate, left as a hole) is an occlusion just like a
+    row without a detection. ``None`` for fewer than two rows."""
+    s = trust.settings
+    sub = rows.sort_values("FrameID", kind="stable")
+    frames = sub["FrameID"].to_numpy().astype(np.int64)
+    n = len(frames)
+    if n < 2:
+        return None
+    det = pd.to_numeric(sub["DetectionID"], errors="coerce").to_numpy()
+    nn_bl = np.full(n, np.nan)
+    has_det = ~np.isnan(det)
+    if has_det.any():
+        nn_bl[has_det] = trust.det_nn_bl.reindex(det[has_det].astype(np.int64))
+    span = np.arange(frames[0], frames[-1] + 1, dtype=np.int64)
+    if len(span) != n:
+        dense = np.full(len(span), np.nan)
+        dense[frames - frames[0]] = nn_bl
+        frames, nn_bl = span, dense
+    contact = ~(nn_bl >= s.contact_bl)  # NaN (no detection / no row) = contact
+    starts, ends = contact_episodes(contact, s.contact_min_frames, s.contact_fill)
+    return frames, contact, starts, ends
+
+
+def snap_cuts_to_contacts(
+    rows: pd.DataFrame,
+    views: FragmentViews,
+    cuts: Sequence[int],
+    trust: EvidenceTrust,
+) -> list[int]:
+    """Move label-switch cuts into the contact where the swap happened.
+
+    :func:`find_label_switches` cuts where the trusted evidence changes label.
+    Two animals can only swap while they touch, and the classifier can
+    misread an animal well before that (e.g. a tag partly hidden while it is
+    still isolated), so the evidence may change first and the misread stretch
+    would go to the other animal's piece.
+
+    For each cut, the window runs from the last view before it that is
+    confident (``>= split_min_confidence``) for the old label to the first
+    view after it that is confident for the new one. If contact episodes lie
+    strictly inside that window, the cut is replaced by two: around the span
+    from the first episode's start to the last episode's end, which becomes an
+    evidence-free piece of its own (the :func:`find_contact_switches`
+    convention). With no contact in the window the cut is kept. Needs
+    ``contact_split`` and per-detection neighbour distances; otherwise the
+    cuts are returned unchanged. Returned values are inclusive segment ends.
+    """
+    s = trust.settings
+    if not cuts or not s.contact_split or trust.det_nn_bl is None:
+        return list(cuts)
+    runs = _contact_runs(rows, trust)
+    if runs is None or not len(runs[2]):
+        return list(cuts)
+    frames, _, starts, ends = runs
+    episodes = [(int(frames[a]), int(frames[b - 1])) for a, b in zip(starts, ends)]
+    P = views.view_probs
+    vf = views.view_frames
+    m = s.split_min_views
+    conf = s.split_min_confidence
+    out: list[int] = []
+    for c in cuts:
+        k = next((i for i, (a, _) in enumerate(vf) if a > c), None)
+        if k is None or k == 0:
+            out.append(int(c))
+            continue
+        a_lbl = int(P[max(0, k - m) : k].mean(axis=0).argmax())
+        b_lbl = int(P[k : k + m].mean(axis=0).argmax())
+        i = k - 1
+        while i >= 0 and P[i, a_lbl] < conf:
+            i -= 1
+        j = k
+        while j < len(vf) and P[j, b_lbl] < conf:
+            j += 1
+        lo = vf[i][1] if i >= 0 else -np.inf
+        hi = vf[j][0] if j < len(vf) else np.inf
+        inside = [(x, y) for x, y in episodes if x > lo and y < hi]
+        if inside:
+            out += [inside[0][0] - 1, inside[-1][1]]
+        else:
+            out.append(int(c))
+    return sorted(set(out))
+
+
 def find_contact_switches(
     rows: pd.DataFrame,
     raw_sequence: Sequence[tuple[int, np.ndarray]],
@@ -807,26 +898,11 @@ def find_contact_switches(
     s = trust.settings
     if not trust.active or trust.det_nn_bl is None or not raw_sequence:
         return []
-    sub = rows.sort_values("FrameID", kind="stable")
-    frames = sub["FrameID"].to_numpy().astype(np.int64)
-    n = len(frames)
-    if n < 2:
+    runs = _contact_runs(rows, trust)
+    if runs is None:
         return []
-    det = pd.to_numeric(sub["DetectionID"], errors="coerce").to_numpy()
-    nn_bl = np.full(n, np.nan)
-    has_det = ~np.isnan(det)
-    if has_det.any():
-        nn_bl[has_det] = trust.det_nn_bl.reindex(det[has_det].astype(np.int64))
-    # Work on every frame of the trajectory's span: a frame with no row (a
-    # gap too long to interpolate, left as a hole) is an occlusion just like
-    # a row without a detection.
-    span = np.arange(frames[0], frames[-1] + 1, dtype=np.int64)
-    if len(span) != n:
-        dense = np.full(len(span), np.nan)
-        dense[frames - frames[0]] = nn_bl
-        frames, nn_bl, n = span, dense, len(span)
-    contact = ~(nn_bl >= s.contact_bl)  # NaN (no detection / no row) = contact
-    starts, ends = contact_episodes(contact, s.contact_min_frames, s.contact_fill)
+    frames, contact, starts, ends = runs
+    n = len(frames)
     if not len(starts):
         return []
 
