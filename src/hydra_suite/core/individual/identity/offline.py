@@ -34,6 +34,10 @@ import pandas as pd
 
 from hydra_suite.core.individual.identity import columns as C
 from hydra_suite.core.individual.identity.catalog import IdentityCatalog
+from hydra_suite.core.individual.identity.motion_envelope import (
+    MotionEnvelope,
+    motion_envelope_for_solver,
+)
 from hydra_suite.core.individual.identity.smoothing import (
     load_trajectory_evidence,
     smooth_trajectory_posteriors,
@@ -557,6 +561,7 @@ def _spatial_score_for_fragment(
     *,
     veto_speed: float | None = None,
     veto_slack: float = 0.0,
+    veto_envelope: MotionEnvelope | None = None,
 ) -> tuple[float, bool]:
     """Velocity-based spatial continuity score against nearest neighboring segment.
 
@@ -565,7 +570,8 @@ def _spatial_score_for_fragment(
     Scoring:
     - Hard veto: the jump to the previous / next same-label segment must pass
       ``_jump_allowed`` on the REAL gap (``veto_speed`` px/frame, default
-      ``max_velocity``, plus ``veto_slack`` px); otherwise return (0.0, True)
+      ``max_velocity``, plus ``veto_slack`` px, capped by ``veto_envelope``
+      when given); otherwise return (0.0, True)
       -- physically implausible, caller should mark ineligible.
     - Otherwise: score = exp(-2 * min(1, velocity / max_velocity)^2) with
       velocity = dist / min(gap, ``max_bridge_gap``). A velocity-space
@@ -594,7 +600,7 @@ def _spatial_score_for_fragment(
     ):
         gap = max(1, t0 - prior["end_frame"])
         dist = math.hypot(x0 - prior["end_X"], y0 - prior["end_Y"])
-        if not _jump_allowed(dist, gap, veto_speed, veto_slack):
+        if not _jump_allowed(dist, gap, veto_speed, veto_slack, veto_envelope):
             return 0.0, True  # physically implausible — hard veto
         term_scores.append(_continuity_score(dist / min(gap, cap), max_velocity))
 
@@ -608,7 +614,7 @@ def _spatial_score_for_fragment(
     ):
         gap = max(1, following["start_frame"] - t1)
         dist = math.hypot(x1 - following["start_X"], y1 - following["start_Y"])
-        if not _jump_allowed(dist, gap, veto_speed, veto_slack):
+        if not _jump_allowed(dist, gap, veto_speed, veto_slack, veto_envelope):
             return 0.0, True  # physically implausible — hard veto
         term_scores.append(_continuity_score(dist / min(gap, cap), max_velocity))
 
@@ -622,13 +628,26 @@ def _continuity_score(velocity: float, max_velocity: float) -> float:
     return math.exp(-2.0 * ratio**2)
 
 
-def _jump_allowed(dist: float, gap: int, speed: float, slack: float) -> bool:
+def _jump_allowed(
+    dist: float,
+    gap: int,
+    speed: float,
+    slack: float,
+    envelope: MotionEnvelope | None = None,
+) -> bool:
     """Can one animal cover ``dist`` px in ``gap`` frames?
 
     ``dist <= slack + speed * gap`` on the real gap: ``speed`` (px/frame) is a
     sustained bound, ``slack`` (px) absorbs centroid jitter and a short burst.
+    With ``envelope`` (the run's own farthest within-track move per gap), the
+    straight line is capped by it: over long gaps a burst speed is not
+    sustainable, and the envelope is what the animals actually did.
     """
-    return dist <= slack + speed * max(1, int(gap))
+    gap = max(1, int(gap))
+    reach = speed * gap
+    if envelope is not None:
+        reach = min(reach, envelope.cap(gap))
+    return dist <= slack + reach
 
 
 def identity_jump_limits(params: dict[str, Any]) -> tuple[float, float]:
@@ -737,6 +756,7 @@ def _iterative_assign(
     detected_frames: list[frozenset] | None = None,
     _whole_schedule_objective: bool = False,
     detected_positions: list[dict] | None = None,
+    motion_envelope: MotionEnvelope | None = None,
 ) -> dict[int, str | None]:
     """Mass-first seeding + doubt-ordered refinement with exact-objective
     multi-blocker displacement.
@@ -967,7 +987,11 @@ def _iterative_assign(
             if k0 == k1 or f1 == f0:
                 continue  # same fragment, or a shared frame (hand-off check)
             if not _jump_allowed(
-                math.hypot(x1 - x0, y1 - y0), f1 - f0, jump_speed, jump_slack
+                math.hypot(x1 - x0, y1 - y0),
+                f1 - f0,
+                jump_speed,
+                jump_slack,
+                motion_envelope,
             ):
                 return False
         return True
@@ -993,6 +1017,7 @@ def _iterative_assign(
             max_bridge_gap,
             veto_speed=jump_speed,
             veto_slack=jump_slack,
+            veto_envelope=motion_envelope,
         )
         if has_nb and spatial_s < spatial_veto:
             return 0.0
@@ -1125,6 +1150,7 @@ def _iterative_assign(
             max_bridge_gap,
             veto_speed=jump_speed,
             veto_slack=jump_slack,
+            veto_envelope=motion_envelope,
         )
         fit = float(spatial_s) if has_nb else no_neighbor_score
         return s_norm * l_norm * (1.0 - fit)
@@ -1555,12 +1581,14 @@ def solve_global_assignment(
 
     detected = _detected_frames_by_traj(df, summaries)
     positions = _detected_positions_by_traj(df, summaries)
+    motion_envelope = motion_envelope_for_solver(df, params)
     assigned = _iterative_assign(
         summaries,
         known_labels,
         params,
         detected_frames=detected,
         detected_positions=positions,
+        motion_envelope=motion_envelope,
     )
 
     # Per-fragment final score for committed labels (recomputed with the final
@@ -1619,6 +1647,7 @@ def solve_global_assignment(
             max_bridge_gap,
             veto_speed=jump_speed,
             veto_slack=jump_slack,
+            veto_envelope=motion_envelope,
         )
         evidence = float(support.get(lbl, 0.0))
         raw = evidence * spatial_s if has_neighbors else evidence

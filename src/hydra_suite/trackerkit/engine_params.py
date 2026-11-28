@@ -1369,6 +1369,14 @@ def build_engine_params(
         "IDENTITY_VETO_SLACK_BODY": float(
             _cfg_get(cfg, "identity_veto_slack_body", default=3.0)
         ),
+        # Cap the identity jump rule by the run's own within-track motion
+        # envelope (core/individual/identity/motion_envelope.py).
+        "IDENTITY_MOTION_ENVELOPE": bool(
+            _cfg_get(cfg, "identity_motion_envelope", default=True)
+        ),
+        "IDENTITY_ENVELOPE_MIN_TRACKS": int(
+            _cfg_get(cfg, "identity_envelope_min_tracks", default=30)
+        ),
         "MAX_OCCLUSION_GAP": max_occlusion_gap,
         "ENABLE_TRACKLET_RELINKING": bool(
             _cfg_get(cfg, "enable_tracklet_relinking", default=False)
