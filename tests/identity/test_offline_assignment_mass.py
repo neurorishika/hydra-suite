@@ -109,22 +109,24 @@ def test_displacement_actually_fires_for_a_single_blocker():
     a seeding-only test) is caught rather than passing by coincidence.
     """
     # occupant: a long (701-frame), only-moderately-confident fragment. Its
-    # mass (duration x support = 701 x 0.55 ~= 386) beats the mover's (51 x
-    # 0.9 ~= 46), so it wins the seeding race for label "a" outright.
-    occupant = _frag(0, 0, 700, 0, 0, 0, 700, {"a": 0.55, "b": 0.2, "c": 0.25})
+    # mass (duration x support) beats the mover's (51 x 0.9 ~= 46), so it wins
+    # the seeding race for label "a" outright.
+    occupant = _frag(0, 0, 700, 0, 0, 0, 700, {"a": 0.52, "b": 0.46, "c": 0.02})
     # mover: seeds unassigned (blocked by the occupant on its only viable
-    # candidate), but its own per-fragment score at "a" once alone there
-    # (0.9, length-undiscounted since it's short) exceeds the occupant's
-    # length-discounted score there (0.55 x 1.0 = 0.55), so evicting the
-    # occupant (which drops to Unknown -- no other candidate clears the
-    # support floor) raises the true objective and displacement is accepted.
+    # candidate), but its own score at "a" (0.9) exceeds the occupant's
+    # there, so evicting the occupant raises the true objective. The occupant
+    # re-homes to its viable second candidate "b": a displacement may never
+    # leave a HEAVIER fragment with no label at all (see
+    # test_displacement_mass_dominance.py) -- before that guard this test
+    # asserted exactly that, dropping 701 frames to Unknown for 51.
     mover = _frag(1, 300, 350, 400, 300, 400, 350, {"a": 0.9, "b": 0.05, "c": 0.05})
     frags = pd.DataFrame([occupant, mover])
     dbg: dict = {}
-    out = _iterative_assign(frags, LABELS, PARAMS, _debug_counts=dbg)
+    out = _iterative_assign(
+        frags, LABELS, dict(PARAMS, FRAGMENT_MIN_SUPPORT=0.3), _debug_counts=dbg
+    )
     assert out[1] == "a", f"mover should win 'a' via displacement, got {out}"
-    assert out[0] != "a", f"occupant should have been evicted, got {out}"
-    assert out[0] is None, f"occupant has no viable second candidate, got {out}"
+    assert out[0] == "b", f"occupant should re-home to 'b', got {out}"
     assert dbg.get("displacements", 0) >= 1, (
         "expected an accepted displacement -- if this is 0 the conflict was "
         "resolved by seeding alone and this test no longer covers "

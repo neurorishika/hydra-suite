@@ -1080,6 +1080,13 @@ def _iterative_assign(
         # tail of their label lists; blocker iteration order can depend on
         # that. 480 random problems gave identical results either way.)
         before_state = ({k: list(v) for k, v in schedule.items()}, list(current))
+
+        def _restore_state(state) -> None:
+            sched_copy, current_copy = state
+            for k, v in sched_copy.items():
+                schedule[k][:] = v
+            current[:] = current_copy
+
         labels = {c, current[i], *(current[j] for j in blockers)}
         members_before = {j for lbl in labels if lbl is not None for j in schedule[lbl]}
 
@@ -1092,6 +1099,23 @@ def _iterative_assign(
             new_labels[j] = alt
             _commit(j, alt)
         labels.update(new_labels.values())
+        if any(
+            new_labels[j] is None
+            and trusted_tier[j] == trusted_tier[i]
+            and seed_mass[j] > seed_mass[i]
+            for j in blockers
+        ):
+            # Never strip a fragment of its only label for a lighter one in
+            # the same tier. The summed score below counts every fragment in
+            # [0, 1] whatever evidence stands behind it, so without this a
+            # one-view misread nested in a 14,000-frame ant's span evicted
+            # its 64 trusted views for +0.023 (Libby X2_d12), and the swarm
+            # of short fragments that then filled the span exceeded
+            # FRAGMENT_MAX_BLOCKERS, so the ant never got its label back.
+            # Same mass order as seeding; a blocker that re-homes keeps a
+            # label, so that move stays open.
+            _restore_state(before_state)
+            return False
         if _whole_schedule_objective:
             touched = set(range(n))
         else:
@@ -1103,18 +1127,12 @@ def _iterative_assign(
         accepted_score = _score(i, c)
         after_state = ({k: list(v) for k, v in schedule.items()}, list(current))
 
-        def _restore(state) -> None:
-            sched_copy, current_copy = state
-            for k, v in sched_copy.items():
-                schedule[k][:] = v
-            current[:] = current_copy
-
         # Score the pre-move state over the same touched set.
-        _restore(before_state)
+        _restore_state(before_state)
         j_before = _objective(touched)
 
         if j_after - j_before >= monotone_eps and accepted_score > 0.0:
-            _restore(after_state)
+            _restore_state(after_state)
             if _debug_counts is not None:
                 _debug_counts["displacements"] = (
                     _debug_counts.get("displacements", 0) + 1
