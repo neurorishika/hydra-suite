@@ -1492,6 +1492,34 @@ class PostProcessPanel(QWidget):
             "longer gaps fall back to the speed limit."
         )
         self.lbl_identity_envelope_min_tracks = QLabel("Envelope min tracks")
+        self.spin_identity_handoff_max_distance_body = QDoubleSpinBox()
+        self.spin_identity_handoff_max_distance_body.setRange(0.1, 20.0)
+        self.spin_identity_handoff_max_distance_body.setSingleStep(0.5)
+        self.spin_identity_handoff_max_distance_body.setDecimals(1)
+        self.spin_identity_handoff_max_distance_body.setValue(2.0)
+        self.spin_identity_handoff_max_distance_body.setToolTip(
+            "Two fragments with the same label may overlap for a few frames\n"
+            "when one track hands the animal to the next. On those frames their\n"
+            "detections must be within this many body lengths, else they are\n"
+            "two animals and cannot share the label. Recommended: 1.5-2."
+        )
+        self.lbl_identity_handoff_max_distance_body = QLabel("Hand-off distance (BL)")
+        self.spin_identity_handoff_edge_distance_body = QDoubleSpinBox()
+        self.spin_identity_handoff_edge_distance_body.setRange(0.1, 20.0)
+        self.spin_identity_handoff_edge_distance_body.setSingleStep(0.5)
+        self.spin_identity_handoff_edge_distance_body.setDecimals(1)
+        self.spin_identity_handoff_edge_distance_body.setValue(3.0)
+        self.spin_identity_handoff_edge_distance_body.setToolTip(
+            "Same check when the overlap is only the end of one fragment and\n"
+            "the start of the next: an ending track often slides onto a\n"
+            "neighbour for its last frames, so its detections can sit a little\n"
+            "farther away. Never tighter than the hand-off distance. Too low\n"
+            "leaves long, well-read tracks unlabelled. Recommended: 2-3 (keep\n"
+            "at or below the jump slack)."
+        )
+        self.lbl_identity_handoff_edge_distance_body = QLabel(
+            "Edge hand-off distance (BL)"
+        )
         fs_layout.addRow(
             self._build_field_grid(
                 [
@@ -1499,6 +1527,14 @@ class PostProcessPanel(QWidget):
                     (
                         self.lbl_identity_veto_slack_body,
                         self.spin_identity_veto_slack_body,
+                    ),
+                    (
+                        self.lbl_identity_handoff_max_distance_body,
+                        self.spin_identity_handoff_max_distance_body,
+                    ),
+                    (
+                        self.lbl_identity_handoff_edge_distance_body,
+                        self.spin_identity_handoff_edge_distance_body,
                     ),
                 ],
                 columns=2,

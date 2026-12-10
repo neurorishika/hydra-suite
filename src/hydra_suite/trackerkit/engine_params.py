@@ -1420,6 +1420,16 @@ def build_engine_params(
         "IDENTITY_HANDOFF_MAX_FRACTION": _cfg_get(
             cfg, "identity_handoff_max_fraction", default=None
         ),
+        # How far apart (body lengths) two same-label fragments' detections may
+        # be on a shared frame and still be one animal handed between tracks;
+        # an edge hand-off (one fragment's tail over the next one's head) gets
+        # the looser limit (identity.offline.handoff_edge_max_distance).
+        "IDENTITY_HANDOFF_MAX_DISTANCE_BODY": float(
+            _cfg_get(cfg, "identity_handoff_max_distance_body", default=2.0)
+        ),
+        "IDENTITY_HANDOFF_EDGE_DISTANCE_BODY": float(
+            _cfg_get(cfg, "identity_handoff_edge_distance_body", default=3.0)
+        ),
         "FRAGMENT_MAX_BLOCKERS": int(_cfg_get(cfg, "fragment_max_blockers", default=4)),
         "FRAGMENT_LENGTH_WEIGHT": float(
             _cfg_get(cfg, "fragment_length_weight", default=0.60)

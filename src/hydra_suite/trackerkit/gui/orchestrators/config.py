@@ -1110,6 +1110,12 @@ class ConfigOrchestrator:
         pp.chk_identity_motion_envelope.setChecked(
             bool(get_cfg("identity_motion_envelope", default=True))
         )
+        pp.spin_identity_handoff_max_distance_body.setValue(
+            float(get_cfg("identity_handoff_max_distance_body", default=2.0))
+        )
+        pp.spin_identity_handoff_edge_distance_body.setValue(
+            float(get_cfg("identity_handoff_edge_distance_body", default=3.0))
+        )
         pp.spin_identity_envelope_min_tracks.setValue(
             int(get_cfg("identity_envelope_min_tracks", default=30))
         )
@@ -2073,6 +2079,8 @@ class ConfigOrchestrator:
                 "identity_veto_slack_body": self._panels.postprocess.spin_identity_veto_slack_body.value(),
                 "identity_motion_envelope": self._panels.postprocess.chk_identity_motion_envelope.isChecked(),
                 "identity_envelope_min_tracks": self._panels.postprocess.spin_identity_envelope_min_tracks.value(),
+                "identity_handoff_max_distance_body": self._panels.postprocess.spin_identity_handoff_max_distance_body.value(),
+                "identity_handoff_edge_distance_body": self._panels.postprocess.spin_identity_handoff_edge_distance_body.value(),
                 "heading_flip_max_burst": self._panels.postprocess.spin_heading_flip_max_burst.value(),
                 # === TRAJECTORY MERGING (Conservative Strategy) ===
                 # Agreement distance and min overlap frames for conservative merging
