@@ -1098,6 +1098,21 @@ class ConfigOrchestrator:
         pp.spin_identity_trust_split_min_log_odds.setValue(
             float(get_cfg("identity_trust_split_min_log_odds", default=8.0))
         )
+        pp.chk_identity_trust_label_crowd_fragments.setChecked(
+            bool(get_cfg("identity_trust_label_crowd_fragments", default=True))
+        )
+        pp.spin_identity_max_speed.setValue(
+            float(get_cfg("identity_max_speed", default=10.0))
+        )
+        pp.spin_identity_veto_slack_body.setValue(
+            float(get_cfg("identity_veto_slack_body", default=3.0))
+        )
+        pp.chk_identity_motion_envelope.setChecked(
+            bool(get_cfg("identity_motion_envelope", default=True))
+        )
+        pp.spin_identity_envelope_min_tracks.setValue(
+            int(get_cfg("identity_envelope_min_tracks", default=30))
+        )
         self._panels.postprocess.spin_heading_flip_max_burst.setValue(
             int(get_cfg("heading_flip_max_burst", default=5))
         )
@@ -2053,6 +2068,11 @@ class ConfigOrchestrator:
                 "identity_trust_contact_split": self._panels.postprocess.chk_identity_trust_contact_split.isChecked(),
                 "identity_trust_contact_bl": self._panels.postprocess.spin_identity_trust_contact_bl.value(),
                 "identity_trust_split_min_log_odds": self._panels.postprocess.spin_identity_trust_split_min_log_odds.value(),
+                "identity_trust_label_crowd_fragments": self._panels.postprocess.chk_identity_trust_label_crowd_fragments.isChecked(),
+                "identity_max_speed": self._panels.postprocess.spin_identity_max_speed.value(),
+                "identity_veto_slack_body": self._panels.postprocess.spin_identity_veto_slack_body.value(),
+                "identity_motion_envelope": self._panels.postprocess.chk_identity_motion_envelope.isChecked(),
+                "identity_envelope_min_tracks": self._panels.postprocess.spin_identity_envelope_min_tracks.value(),
                 "heading_flip_max_burst": self._panels.postprocess.spin_heading_flip_max_burst.value(),
                 # === TRAJECTORY MERGING (Conservative Strategy) ===
                 # Agreement distance and min overlap frames for conservative merging

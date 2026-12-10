@@ -218,6 +218,17 @@ def _is_trusted_tier(frag_row, params: dict[str, Any]) -> bool:
     return int(n_views) >= max(1, int(params.get("IDENTITY_TRUST_MIN_VIEWS", 1)))
 
 
+def _never_isolated(frag_row) -> bool:
+    """True when the trust layer ran on this fragment and found no view of it
+    clear of other detections (TrustedViews == 0). Unknown counts are False."""
+    n_views = frag_row.get("TrustedViews")
+    try:
+        n_views = float(n_views)
+    except (TypeError, ValueError):
+        return False
+    return bool(np.isfinite(n_views) and n_views <= 0)
+
+
 def _fragment_support(
     frag_row, known_labels: list[str], params: dict[str, Any]
 ) -> dict[str, float]:
@@ -923,6 +934,17 @@ def _iterative_assign(
         ]
         for i in range(n)
     ]
+    # Fragments the trust layer never saw clear of other detections are, in
+    # dense piles, mostly partial or spurious detections whose crowded reads
+    # name the wrong ant. Opt-out: give them no candidate at all.
+    if (
+        not params.get("IDENTITY_TRUST_LABEL_CROWD_FRAGMENTS", True)
+        and params.get("IDENTITY_EVIDENCE_TRUST", True)
+        and "TrustedViews" in frags.columns
+    ):
+        for i, r in enumerate(rows):
+            if _never_isolated(r):
+                candidates_of[i] = []
 
     current: list[str | None] = [None] * n
     schedule: dict[str, list[int]] = {lbl: [] for lbl in known_labels}

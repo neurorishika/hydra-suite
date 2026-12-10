@@ -48,7 +48,22 @@ NON_DEFAULT = {
     "identity_trust_contact_split": False,
     "identity_trust_contact_bl": 0.75,
     "identity_trust_contact_window": 12,
+    "identity_trust_label_crowd_fragments": False,
 }
+# Identity jump-rule keys: widgets in the fragment-solver section, read
+# straight from the flat config by build_engine_params.
+JUMP_RULE = {
+    "identity_max_speed": 8.0,
+    "identity_veto_slack_body": 1.5,
+    "identity_motion_envelope": False,
+    "identity_envelope_min_tracks": 12,
+}
+JUMP_RULE_ENGINE_KEYS = (
+    "IDENTITY_MAX_SPEED",
+    "IDENTITY_VETO_SLACK_BODY",
+    "IDENTITY_MOTION_ENVELOPE",
+    "IDENTITY_ENVELOPE_MIN_TRACKS",
+)
 GUI_KEYS = {_EVIDENCE_FIELD_KEYS[f] for f in GUI_EVIDENCE_FIELDS}
 
 
@@ -124,3 +139,24 @@ def test_full_load_without_the_keys_reverts_to_defaults(main_window, tmp_path):
     for f in GUI_EVIDENCE_FIELDS:
         assert saved[_EVIDENCE_FIELD_KEYS[f]] == getattr(defaults, f), f
     assert orch.get_parameters_dict()["IDENTITY_EVIDENCE_TRUST"] is True
+
+
+def test_jump_rule_keys_round_trip_and_match_the_cli(main_window, tmp_path):
+    path, cfg = _config_file(tmp_path, JUMP_RULE)
+    orch = main_window._config_orch
+    orch._load_config_from_file(str(path), preset_mode=False)
+    saved = orch.build_config_dict()
+    for key, value in JUMP_RULE.items():
+        assert saved[key] == value, key
+    gui = orch.get_parameters_dict()
+    cli = build_engine_params(
+        cfg,
+        runtime=RuntimeContext(
+            fps=10.0, total_frames=None, frame_width=None, frame_height=None
+        ),
+        advanced_config={},
+    )
+    for engine_key in JUMP_RULE_ENGINE_KEYS:
+        assert gui[engine_key] == pytest.approx(cli[engine_key]), engine_key
+    assert gui["IDENTITY_MOTION_ENVELOPE"] is False
+    assert gui["IDENTITY_ENVELOPE_MIN_TRACKS"] == 12

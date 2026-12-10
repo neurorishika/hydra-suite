@@ -269,8 +269,31 @@ evidence frames show one animal clearly, and lets those drive identity:
    and cuts whose two sides end with the same label are rejoined after
    assignment.
 
+7. **Fragments only ever seen in a crowd** (optional). A fragment with no
+   trusted view at all was never clear of other detections. In dense piles
+   these are mostly partial or extra detections, and the label read from
+   them names the wrong animal and hops between animals in the pile. With
+   `identity_trust_label_crowd_fragments: false` they get no label (Unknown)
+   instead. Default `true` (they are labelled as before). On 106
+   proofread impossible label jumps from 66 crowded ant videos, 69 of the 78
+   jump sides judged to be clump fragments had no trusted view, while 25 of
+   the 26 jumps that were one animal moving fast had a trusted view on both
+   sides; turning this off costs the labels on those crowd-only fragments,
+   not the labels of animals that leave the pile.
+
 Each run logs one summary line: trusted fraction, body length, prior,
 and which checks were active, plus the number of contact-switch cuts.
+
+**How far a label may jump.** Two fragments can share a label only if one
+animal could have travelled between them: the distance must be at most
+`identity_veto_slack_body` (3) body lengths plus `identity_max_speed` (10
+body lengths per second) times the real time gap. With
+`identity_motion_envelope` (default `true`) that bound is also capped by the
+largest displacement any unbroken track makes over the same gap in this
+run, for every gap spanned by at least `identity_envelope_min_tracks` (30)
+tracks. These are independent of `max_velocity_break`, which only splits
+tracks at a single fast step: tighten identity with `identity_max_speed`,
+never by lowering `max_velocity_break`.
 
 **TrackerKit controls** (Post-processing → Advanced options → Identity
 Post-Processing → Fragment Solver): *Minimum label confidence* (`fragment_min_absolute_posterior`),
@@ -279,8 +302,12 @@ Post-Processing → Fragment Solver): *Minimum label confidence* (`fragment_min_
 (`identity_trust_isolation_bl`), *Split at contacts where the identity
 evidence switches* (`identity_trust_contact_split`), *Contact distance*
 (`identity_trust_contact_bl`) and *Split evidence margin*
-(`identity_trust_split_min_log_odds`, shared by steps 5 and 6). Every other
-trust key is config-only. The layer was validated together with
+(`identity_trust_split_min_log_odds`, shared by steps 5 and 6), *Label
+fragments only ever seen in a crowd* (`identity_trust_label_crowd_fragments`),
+*Identity max speed* (`identity_max_speed`), *Jump slack*
+(`identity_veto_slack_body`), *Cap label jumps by how far animals really move
+in this video* (`identity_motion_envelope`) and *Envelope min tracks*
+(`identity_envelope_min_tracks`). Every other trust key is config-only. The layer was validated together with
 `fragment_min_absolute_posterior: 0.3` and `fragment_absolute_seeding: true`
 (the untrusted tier's evidence); all three are on by default, so change them
 together. When the layer cannot run (no detection geometry) it logs a warning
