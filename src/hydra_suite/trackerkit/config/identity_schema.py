@@ -101,6 +101,10 @@ class PostHocIdentityConfig:
     # (FRAGMENT_TOP_K forced to 1); if that label is held it stays unknown
     # rather than falling back to a lookalike runner-up.
     trust_top_label_only: bool = True
+    # Off: a fragment the trust layer never saw clear of other animals
+    # (TrustedViews == 0) gets no label -- in dense piles those are mostly
+    # partial/spurious detections whose crowded reads name the wrong animal.
+    trust_label_crowd_fragments: bool = True
     # Reserved (Phase 6):
     changepoint_enabled: bool = False
     fragment_min_frames: int = 0
@@ -133,6 +137,7 @@ _EVIDENCE_FIELD_KEYS: dict[str, str] = {
     "trust_contact_min_frames": "identity_trust_contact_min_frames",
     "trust_contact_fill": "identity_trust_contact_fill",
     "trust_top_label_only": "identity_trust_top_label_only",
+    "trust_label_crowd_fragments": "identity_trust_label_crowd_fragments",
 }
 
 # Evidence fields with a Post-processing panel control (the important,
@@ -144,6 +149,7 @@ GUI_EVIDENCE_FIELDS: tuple[str, ...] = (
     "trust_contact_split",
     "trust_contact_bl",
     "trust_split_min_log_odds",
+    "trust_label_crowd_fragments",
 )
 # Persisted config keys that have no TrackerKit widget. The GUI carries their
 # values from the loaded file through build_config_dict (so GUI Save does not

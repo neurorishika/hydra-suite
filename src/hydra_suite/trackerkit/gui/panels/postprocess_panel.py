@@ -937,6 +937,7 @@ class PostProcessPanel(QWidget):
         )
 
         self._build_evidence_trust_controls(fs_layout)
+        self._build_identity_motion_controls(fs_layout)
 
         self.fragment_solver_content.setVisible(True)
         vl_identity_postprocess.addWidget(self.fragment_solver_content)
@@ -1410,6 +1411,19 @@ class PostProcessPanel(QWidget):
                 columns=2,
             )
         )
+        self.chk_identity_trust_label_crowd_fragments = QCheckBox(
+            "Label fragments only ever seen in a crowd"
+        )
+        self.chk_identity_trust_label_crowd_fragments.setChecked(True)
+        self.chk_identity_trust_label_crowd_fragments.setToolTip(
+            "A fragment that never had a clear view (another animal always\n"
+            "within the clear-view distance) is labelled from crowded frames\n"
+            "only. In dense piles these are often partial or extra detections\n"
+            "whose label is wrong and hops between animals. Uncheck to leave\n"
+            "them Unknown: fewer labels inside clumps, but no wrong ones from\n"
+            "this source. Animals that leave the clump keep their labels."
+        )
+        trust_layout.addRow(self.chk_identity_trust_label_crowd_fragments)
         trust_layout.addRow(self.chk_identity_trust_contact_split)
         self.contact_split_controls_widget = self._build_field_grid(
             [
@@ -1432,6 +1446,77 @@ class PostProcessPanel(QWidget):
         )
         self.chk_identity_trust_contact_split.toggled.connect(
             self.contact_split_controls_widget.setEnabled
+        )
+
+    def _build_identity_motion_controls(self, fs_layout: QFormLayout) -> None:
+        """How far one animal can move between two fragments that share a
+        label (the solver's jump rule, core/individual/identity/offline.py)."""
+        self.spin_identity_max_speed = QDoubleSpinBox()
+        self.spin_identity_max_speed.setRange(0.5, 200.0)
+        self.spin_identity_max_speed.setSingleStep(1.0)
+        self.spin_identity_max_speed.setDecimals(1)
+        self.spin_identity_max_speed.setValue(10.0)
+        self.spin_identity_max_speed.setToolTip(
+            "Fastest an animal can travel (body lengths per second) between\n"
+            "two fragments that carry the same label. A label is never passed\n"
+            "to a fragment it could not have reached in the gap. Separate from\n"
+            "'Max velocity break', which only splits tracks.\nRecommended:\n"
+            "a little above the fastest sustained run in your videos."
+        )
+        self.lbl_identity_max_speed = QLabel("Identity max speed (BL/s)")
+        self.spin_identity_veto_slack_body = QDoubleSpinBox()
+        self.spin_identity_veto_slack_body.setRange(0.0, 20.0)
+        self.spin_identity_veto_slack_body.setSingleStep(0.5)
+        self.spin_identity_veto_slack_body.setDecimals(1)
+        self.spin_identity_veto_slack_body.setValue(3.0)
+        self.spin_identity_veto_slack_body.setToolTip(
+            "Extra distance (body lengths) allowed on top of speed x gap, for\n"
+            "detection-centre noise. Lower -> stricter label hand-offs.\n"
+            "Recommended: 1-3."
+        )
+        self.lbl_identity_veto_slack_body = QLabel("Jump slack (BL)")
+        self.chk_identity_motion_envelope = QCheckBox(
+            "Cap label jumps by how far animals really move in this video"
+        )
+        self.chk_identity_motion_envelope.setChecked(True)
+        self.chk_identity_motion_envelope.setToolTip(
+            "Measures the largest displacement any unbroken track makes over\n"
+            "each time gap in this run, and never lets a label jump farther\n"
+            "than that. Tightens the speed limit for long gaps."
+        )
+        self.spin_identity_envelope_min_tracks = QSpinBox()
+        self.spin_identity_envelope_min_tracks.setRange(1, 10000)
+        self.spin_identity_envelope_min_tracks.setValue(30)
+        self.spin_identity_envelope_min_tracks.setToolTip(
+            "A time gap is only capped when at least this many tracks span it;\n"
+            "longer gaps fall back to the speed limit."
+        )
+        self.lbl_identity_envelope_min_tracks = QLabel("Envelope min tracks")
+        fs_layout.addRow(
+            self._build_field_grid(
+                [
+                    (self.lbl_identity_max_speed, self.spin_identity_max_speed),
+                    (
+                        self.lbl_identity_veto_slack_body,
+                        self.spin_identity_veto_slack_body,
+                    ),
+                ],
+                columns=2,
+            )
+        )
+        fs_layout.addRow(self.chk_identity_motion_envelope)
+        self.motion_envelope_controls_widget = self._build_field_grid(
+            [
+                (
+                    self.lbl_identity_envelope_min_tracks,
+                    self.spin_identity_envelope_min_tracks,
+                )
+            ],
+            columns=2,
+        )
+        fs_layout.addRow(self.motion_envelope_controls_widget)
+        self.chk_identity_motion_envelope.toggled.connect(
+            self.motion_envelope_controls_widget.setEnabled
         )
 
     def _create_subsection_form(
