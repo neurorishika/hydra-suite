@@ -2329,6 +2329,15 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#hydra_suite.core.post.processing.drop_positionless_rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;drop_positionless_rows
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#hydra_suite.core.post.processing.final_interpolation_max_gap" class="md-nav__link">
     <span class="md-ellipsis">
       <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;final_interpolation_max_gap
@@ -3808,6 +3817,15 @@
   <a href="#hydra_suite.core.post.processing.trim_positionless_ends" class="md-nav__link">
     <span class="md-ellipsis">
       <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;trim_positionless_ends
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hydra_suite.core.post.processing.drop_positionless_rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;drop_positionless_rows
     </span>
   </a>
   
@@ -5979,6 +5997,24 @@ they carry no detection and cannot be interpolated.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="hydra_suite.core.post.processing.drop_positionless_rows" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <code class="highlight language-python"><span class="n">drop_positionless_rows</span><span class="p">(</span><span class="n">df</span><span class="p">)</span></code>
+
+<a href="#hydra_suite.core.post.processing.drop_positionless_rows" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Drop every row without a position (NaN X or Y): interior gaps longer
+than the interpolation cap as well as leading/trailing rows.</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="hydra_suite.core.post.processing.final_interpolation_max_gap" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <code class="highlight language-python"><span class="n">final_interpolation_max_gap</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">params</span><span class="p">)</span></code>
 
@@ -6001,7 +6037,7 @@ asserted continuity across.</p>
 
 
 <h3 id="hydra_suite.core.post.processing.interpolate_trajectories" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <code class="highlight language-python"><span class="n">interpolate_trajectories</span><span class="p">(</span><span class="n">trajectories_df</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s1">'linear'</span><span class="p">,</span> <span class="n">max_gap</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">heading_flip_max_burst</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">directed_heading_posthoc</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">fill_all_interior</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">heading_fix</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <code class="highlight language-python"><span class="n">interpolate_trajectories</span><span class="p">(</span><span class="n">trajectories_df</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s1">'linear'</span><span class="p">,</span> <span class="n">max_gap</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">heading_flip_max_burst</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">directed_heading_posthoc</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">drop_unfilled</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">heading_fix</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
 <a href="#hydra_suite.core.post.processing.interpolate_trajectories" class="headerlink" title="Permanent link">&para;</a></h3>
 
@@ -6021,10 +6057,12 @@ asserted continuity across.</p>
         the local burst-based flip correction.  This resolves the minimum
         number of per-frame flips needed to make the entire track
         consistently directed.
-    fill_all_interior: When True, interior gaps longer than <em>max_gap</em> are
-        still filled (no cap on interior gap length) and, at the end,
-        leading/trailing position-less rows are dropped via
-        <code>trim_positionless_ends</code> since they cannot be interpolated.
+    drop_unfilled: When True, rows still without a position after
+        interpolation are dropped (<code>drop_positionless_rows</code>): gaps
+        longer than <em>max_gap</em> are left as frame gaps in the trajectory
+        instead of being filled with fabricated positions, and
+        leading/trailing position-less rows go too. The trajectory keeps
+        its ID across such a gap.
     heading_fix: Body size (in the trajectories' pixel units), frame rate
         and tuning for the directed heading fix; see
         :class:<code>HeadingFixSettings</code>. Without it the fix runs on per-frame

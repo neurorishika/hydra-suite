@@ -2392,6 +2392,9 @@
 <li><code>INTERPOLATION_METHOD</code></li>
 <li><code>INTERPOLATION_MAX_GAP</code></li>
 </ul>
+<p>Gaps longer than the cap are left as holes in the trajectory, not filled
+with straight lines: the rows inside them are dropped and the trajectory
+keeps its ID on both sides of the gap.</p>
 <p>Available modes:</p>
 <ul>
 <li><code>none</code></li>
@@ -2537,7 +2540,8 @@ evidence frames show one animal clearly, and lets those drive identity:</p>
    <code>identity_trust_split_min_log_odds</code> (8.0) nats of evidence. The cut is
    placed in the untrusted gap between the two views. With the trust layer
    off, <code>enable_pelt_splitting</code> keeps the original PELT behaviour.</li>
-<li><strong>Splitting at contacts.</strong> Identity swaps happen while animals touch.
+<li>
+<p><strong>Splitting at contacts.</strong> Identity swaps happen while animals touch.
    With <code>identity_trust_contact_split</code> (default <code>true</code>; runs whenever the
    trust layer is active, independent of <code>enable_pelt_splitting</code>) a
    trajectory is cut at a contact only when the evidence on the two sides of
@@ -2554,10 +2558,45 @@ evidence frames show one animal clearly, and lets those drive identity:</p>
    own short piece. A contact with too little clean evidence on a side is
    left alone, so the trajectory keeps its motion-based continuity there,
    and cuts whose two sides end with the same label are rejoined after
-   assignment.</li>
+   assignment.</p>
+</li>
+<li>
+<p><strong>Fragments only ever seen in a crowd</strong> (optional). A fragment with no
+   trusted view at all was never clear of other detections. In dense piles
+   these are mostly partial or extra detections, and the label read from
+   them names the wrong animal and hops between animals in the pile. With
+   <code>identity_trust_label_crowd_fragments: false</code> they get no label (Unknown)
+   instead. Default <code>true</code> (they are labelled as before). On 106
+   proofread impossible label jumps from 66 crowded ant videos, 69 of the 78
+   jump sides judged to be clump fragments had no trusted view, while 25 of
+   the 26 jumps that were one animal moving fast had a trusted view on both
+   sides; turning this off costs the labels on those crowd-only fragments,
+   not the labels of animals that leave the pile.</p>
+</li>
 </ol>
 <p>Each run logs one summary line: trusted fraction, body length, prior,
 and which checks were active, plus the number of contact-switch cuts.</p>
+<p><strong>How far a label may jump.</strong> Two fragments can share a label only if one
+animal could have travelled between them: the distance must be at most
+<code>identity_veto_slack_body</code> (3) body lengths plus <code>identity_max_speed</code> (10
+body lengths per second) times the real time gap. With
+<code>identity_motion_envelope</code> (default <code>true</code>) that bound is also capped by the
+largest displacement any unbroken track makes over the same gap in this
+run, for every gap spanned by at least <code>identity_envelope_min_tracks</code> (30)
+tracks. These are independent of <code>max_velocity_break</code>, which only splits
+tracks at a single fast step: tighten identity with <code>identity_max_speed</code>,
+never by lowering <code>max_velocity_break</code>.</p>
+<p><strong>Hand-offs.</strong> Two same-label fragments may also overlap for a few frames
+while one track hands the animal to the next (at most
+<code>identity_handoff_max_seconds</code>, 1.5 s, and <code>identity_handoff_max_fraction</code>,
+0.25, of the shorter fragment's detected frames). On the shared frames their
+detections must be within <code>identity_handoff_max_distance_body</code> (2) body
+lengths, or they are two animals. When the overlap is only the end of one
+fragment and the start of the next, the limit is
+<code>identity_handoff_edge_distance_body</code> (3) instead, because an ending track
+often slides onto a neighbour for its last few frames; too tight a limit here
+leaves long, well-read tracks unlabelled. The label passes between the two
+tracks once inside the shared frames.</p>
 <p><strong>TrackerKit controls</strong> (Post-processing → Advanced options → Identity
 Post-Processing → Fragment Solver): <em>Minimum label confidence</em> (<code>fragment_min_absolute_posterior</code>),
 <em>Trust identity evidence only from clear single-animal views</em>
@@ -2565,8 +2604,14 @@ Post-Processing → Fragment Solver): <em>Minimum label confidence</em> (<code>f
 (<code>identity_trust_isolation_bl</code>), <em>Split at contacts where the identity
 evidence switches</em> (<code>identity_trust_contact_split</code>), <em>Contact distance</em>
 (<code>identity_trust_contact_bl</code>) and <em>Split evidence margin</em>
-(<code>identity_trust_split_min_log_odds</code>, shared by steps 5 and 6). Every other
-trust key is config-only. The layer was validated together with
+(<code>identity_trust_split_min_log_odds</code>, shared by steps 5 and 6), <em>Label
+fragments only ever seen in a crowd</em> (<code>identity_trust_label_crowd_fragments</code>),
+<em>Identity max speed</em> (<code>identity_max_speed</code>), <em>Jump slack</em>
+(<code>identity_veto_slack_body</code>), <em>Hand-off distance</em>
+(<code>identity_handoff_max_distance_body</code>), <em>Edge hand-off distance</em>
+(<code>identity_handoff_edge_distance_body</code>), <em>Cap label jumps by how far animals really move
+in this video</em> (<code>identity_motion_envelope</code>) and <em>Envelope min tracks</em>
+(<code>identity_envelope_min_tracks</code>). Every other trust key is config-only. The layer was validated together with
 <code>fragment_min_absolute_posterior: 0.3</code> and <code>fragment_absolute_seeding: true</code>
 (the untrusted tier's evidence); all three are on by default, so change them
 together. When the layer cannot run (no detection geometry) it logs a warning

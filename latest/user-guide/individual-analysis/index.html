@@ -2255,13 +2255,16 @@ explicit vocabulary for identity provenance -- no blank/NaN values:</p>
   fact about that row lacking evidence, not a low-confidence classification.</li>
 <li><strong><code>IdentityFinalConflictResolved</code></strong> is always boolean (<code>True</code>/<code>False</code>),
   never NaN.</li>
-<li><strong>Trajectories are dense.</strong> A written trajectory has no interior NaN
-  position/orientation and no gap in its frame sequence -- interior gaps are
-  interpolated and filled (kept as <code>State="occluded"</code> rows with empty
-  <code>DetectionID</code> so a consumer can still exclude them from evidence). A
-  trajectory's leading and trailing runs that carry no detection and no
-  position are dropped outright rather than left as dangling NaN rows, so
-  every trajectory's first and last row has a real position.</li>
+<li><strong>Every written row has a position.</strong> Interior gaps up to the
+  interpolation cap (<code>interpolation_max_gap_seconds</code>, never below the
+  tracker's own occlusion limit <code>MAX_OCCLUSION_GAP + 1</code> frames) are
+  interpolated and kept as <code>State="occluded"</code> rows with empty <code>DetectionID</code>,
+  so a consumer can still exclude them from evidence. Longer gaps are not
+  filled with fabricated straight-line positions: their rows are dropped, so
+  the trajectory keeps its ID but has a hole in its frame sequence. Leading
+  and trailing runs without a position are dropped too, so every
+  trajectory's first and last row has a real position. To fill longer gaps,
+  raise <code>interpolation_max_gap_seconds</code>.</li>
 </ul>
 <p>Rendered/exported video overlays label each track by its resolved
 <code>IdentityFinalLabel</code> (falling back to <code>IdentityFinalSmoothedLabel</code>, then
