@@ -759,6 +759,29 @@ def handoff_max_distance(params: dict[str, Any]) -> float | None:
     return body * mult
 
 
+def handoff_edge_max_distance(params: dict[str, Any]) -> float | None:
+    """Distance limit (px) on shared frames when the overlap is an EDGE hand-off.
+
+    When one fragment ends just after the next one starts (neither span holds
+    the other), the old track often slides off its animal onto a neighbour for
+    its last few frames while the new track already holds the animal, so the
+    two detections sit a body length or two apart. Judging that as two animals
+    leaves a long, well-read fragment without its label for the sake of a few
+    edge frames. ``IDENTITY_HANDOFF_EDGE_DISTANCE_BODY`` (default 3.0, the
+    jump rule's slack) x ``REFERENCE_BODY_SIZE``; never below the ordinary
+    hand-off distance. ``None`` when no body size is known.
+    """
+    base = handoff_max_distance(params)
+    if base is None:
+        return None
+    try:
+        mult = float(params.get("IDENTITY_HANDOFF_EDGE_DISTANCE_BODY", 3.0))
+    except (TypeError, ValueError):
+        return base
+    body = float(params.get("REFERENCE_BODY_SIZE") or 0.0)
+    return max(base, body * mult) if mult > 0 else base
+
+
 def _iterative_assign(
     frags: pd.DataFrame,
     known_labels: list[str],
@@ -951,6 +974,7 @@ def _iterative_assign(
 
     handoff_frames, handoff_fraction = handoff_limits(params)
     handoff_dist = handoff_max_distance(params)
+    edge_dist = handoff_edge_max_distance(params)
     conflict_cache: dict[tuple[int, int], bool] = {}
 
     def _overlaps(i: int, j: int) -> bool:
@@ -970,11 +994,17 @@ def _iterative_assign(
                 or shared > handoff_fraction * shorter
             )
             if not conflict and handoff_dist is not None and detected_positions:
+                # An edge hand-off (one fragment's tail over the next one's
+                # head) may be a little farther apart than a nested overlap.
+                staggered = (starts[i] < starts[j]) == (ends[i] < ends[j]) and (
+                    starts[i] != starts[j] and ends[i] != ends[j]
+                )
+                limit = edge_dist if staggered and edge_dist else handoff_dist
                 pa, pb = detected_positions[i], detected_positions[j]
                 for f in a & b:
                     xa, ya = pa.get(f, (math.nan, math.nan))
                     xb, yb = pb.get(f, (math.nan, math.nan))
-                    if math.hypot(xa - xb, ya - yb) > handoff_dist:
+                    if math.hypot(xa - xb, ya - yb) > limit:
                         conflict = True
                         break
             if not conflict and detected_positions:

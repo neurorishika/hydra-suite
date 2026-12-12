@@ -57,12 +57,16 @@ JUMP_RULE = {
     "identity_veto_slack_body": 1.5,
     "identity_motion_envelope": False,
     "identity_envelope_min_tracks": 12,
+    "identity_handoff_max_distance_body": 1.5,
+    "identity_handoff_edge_distance_body": 2.5,
 }
 JUMP_RULE_ENGINE_KEYS = (
     "IDENTITY_MAX_SPEED",
     "IDENTITY_VETO_SLACK_BODY",
     "IDENTITY_MOTION_ENVELOPE",
     "IDENTITY_ENVELOPE_MIN_TRACKS",
+    "IDENTITY_HANDOFF_MAX_DISTANCE_BODY",
+    "IDENTITY_HANDOFF_EDGE_DISTANCE_BODY",
 )
 GUI_KEYS = {_EVIDENCE_FIELD_KEYS[f] for f in GUI_EVIDENCE_FIELDS}
 
@@ -160,3 +164,5 @@ def test_jump_rule_keys_round_trip_and_match_the_cli(main_window, tmp_path):
         assert gui[engine_key] == pytest.approx(cli[engine_key]), engine_key
     assert gui["IDENTITY_MOTION_ENVELOPE"] is False
     assert gui["IDENTITY_ENVELOPE_MIN_TRACKS"] == 12
+    assert gui["IDENTITY_HANDOFF_MAX_DISTANCE_BODY"] == 1.5
+    assert gui["IDENTITY_HANDOFF_EDGE_DISTANCE_BODY"] == 2.5

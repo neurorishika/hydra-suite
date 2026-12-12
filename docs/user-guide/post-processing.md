@@ -295,6 +295,18 @@ tracks. These are independent of `max_velocity_break`, which only splits
 tracks at a single fast step: tighten identity with `identity_max_speed`,
 never by lowering `max_velocity_break`.
 
+**Hand-offs.** Two same-label fragments may also overlap for a few frames
+while one track hands the animal to the next (at most
+`identity_handoff_max_seconds`, 1.5 s, and `identity_handoff_max_fraction`,
+0.25, of the shorter fragment's detected frames). On the shared frames their
+detections must be within `identity_handoff_max_distance_body` (2) body
+lengths, or they are two animals. When the overlap is only the end of one
+fragment and the start of the next, the limit is
+`identity_handoff_edge_distance_body` (3) instead, because an ending track
+often slides onto a neighbour for its last few frames; too tight a limit here
+leaves long, well-read tracks unlabelled. The label passes between the two
+tracks once inside the shared frames.
+
 **TrackerKit controls** (Post-processing → Advanced options → Identity
 Post-Processing → Fragment Solver): *Minimum label confidence* (`fragment_min_absolute_posterior`),
 *Trust identity evidence only from clear single-animal views*
@@ -305,7 +317,9 @@ evidence switches* (`identity_trust_contact_split`), *Contact distance*
 (`identity_trust_split_min_log_odds`, shared by steps 5 and 6), *Label
 fragments only ever seen in a crowd* (`identity_trust_label_crowd_fragments`),
 *Identity max speed* (`identity_max_speed`), *Jump slack*
-(`identity_veto_slack_body`), *Cap label jumps by how far animals really move
+(`identity_veto_slack_body`), *Hand-off distance*
+(`identity_handoff_max_distance_body`), *Edge hand-off distance*
+(`identity_handoff_edge_distance_body`), *Cap label jumps by how far animals really move
 in this video* (`identity_motion_envelope`) and *Envelope min tracks*
 (`identity_envelope_min_tracks`). Every other trust key is config-only. The layer was validated together with
 `fragment_min_absolute_posterior: 0.3` and `fragment_absolute_seeding: true`
